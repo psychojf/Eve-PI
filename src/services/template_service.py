@@ -64,6 +64,17 @@ class LayoutOptions:
     extractors: Optional[int] = None
     heads: Optional[int] = None
     factories: Optional[int] = None
+    # Le plus d'usines de tête que la colonie peut porter — une par jeu de
+    # production, donc une colonie P1 → P3 plafonnée à 3 fait 9/h — toujours
+    # arrêté par le command center.
+    #
+    # Distinct de `factories`, le compteur manuel : celui-là est exact et peut
+    # dépasser le budget parce que l'utilisateur l'a tapé. Celui-ci est ce
+    # qu'envoie *Output per hour*, et un débit que personne n'atteint est bâti
+    # au plus qui tient, et dit, jamais hors budget. None bâtit la colonie que
+    # le générateur a toujours bâtie. Miroir de `LayoutOptions.factoryCap` dans
+    # l'outil web (2026-11-05).
+    factory_cap: Optional[int] = None
     launch_pads: Optional[int] = None
     storage: Optional[int] = None
     arm_length: Optional[int] = None
@@ -93,6 +104,26 @@ class LayoutOptions:
             if known.get(field) in (None, ""):
                 known[field] = default
         return cls(**known)
+
+
+def normalized_cap(value):
+    """Un plafond d'usines entier et d'au moins une, ou None pour « pas de
+    plafond ».
+
+    Existe pour que les trois générateurs qui le lisent n'aient qu'une forme à
+    traiter : un plafond de 0, négatif ou non fini n'a pas de sens pour une
+    colonie, et le traiter comme absent rend la colonie de toujours plutôt
+    qu'une colonie vide. Miroir de `normalizedCap` dans l'outil web.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 1:
+        return None
+    return int(number)
 
 
 def _clamp(value, low, high, default):
@@ -1323,14 +1354,14 @@ def _generate_raw_template(product_name, chain_name, planet_type, cc_level, plan
                                           recipe, "Advanced Industry Facility",
                                           f"P1→P2 {product_name}", opts) if recipe else None
     elif chain_name == "P1 → P3 (Factory)":
-        return _gen_p1_to_p3_template(product_name, planet_type, cc_level, planet_diameter)
+        return _gen_p1_to_p3_template(product_name, planet_type, cc_level, planet_diameter, opts)
     elif chain_name == "P2 → P3 (Factory)":
         recipe = RECIPES_P2_P3.get(product_name)
         return _gen_single_stage_template(product_name, planet_type, cc_level, planet_diameter,
                                           recipe, "Advanced Industry Facility",
                                           f"P2→P3 {product_name}", opts) if recipe else None
     elif chain_name == "P2 → P4 (Factory)":
-        return _gen_p2_to_p4_template(product_name, planet_type, cc_level, planet_diameter)
+        return _gen_p2_to_p4_template(product_name, planet_type, cc_level, planet_diameter, opts)
     elif chain_name == "P1 → P4 (Factory)":
         return _build_p4_template(product_name, planet_type, cc_level, planet_diameter,
                                   include_p2_factories=True,
@@ -1904,9 +1935,18 @@ def _gen_single_stage_template(product_name, planet_type, cc_level, diameter,
         # suggestion de stockage offre plus de stockage, ou des jeux de
         # production échangés contre lui, au choix de l'utilisateur. Miroir de
         # `generateSingleStage` dans l'outil web (2026-09-14).
+        #
+        # Un plafond — *Output per hour* — borne la place que chaque nombre de
+        # pads offre, si bien que la même règle (strictement plus de place
+        # gagne, le moins de pads à égalité) pose le compte plafonné sur le
+        # moins de pads qui le tiennent : 3 usines Robotics sur un pad, pas
+        # les trois que demande le plus qui tient (2026-11-05).
+        cap = normalized_cap(opts.factory_cap)
         chosen = None
         for try_lps in range(1, MAX_LAUNCH_PADS + 1):
             room = _max_factories(try_lps)
+            if cap is not None:
+                room = min(room, cap)
             if room >= 1 and (chosen is None or room > chosen[1]):
                 chosen = (try_lps, room)
 
@@ -2006,14 +2046,24 @@ def _gen_single_stage_template(product_name, planet_type, cc_level, diameter,
         traceback.print_exc()
         return None
 
-def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter):
+def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter, options=None):
     """
     Véritable chaîne d'usine à deux étages P1→P2→P3.
     Les AIFs de l'étage 1 convertissent les intrants P1 en intermédiaires P2.
     Les AIFs de l'étage 2 convertissent ces P2 en produit P3 final.
     Utilise 4 Launch Pads pour les produits à deux P2 en entrée, 3 pour ceux à trois.
+
+    `options` ne sert qu'à `factory_cap` (*Output per hour*) : la géométrie
+    reste la sienne, aucun compteur manuel n'y a de sens.
     """
     try:
+        # *Output per hour* : au plus ce nombre d'usines P3, chacune avec ses
+        # usines P2 — un jeu de production, 3/h. La recherche plus bas s'arrête
+        # toujours d'abord au command center, et les pads restent ceux de
+        # l'implantation. Miroir de `generateP1ToP3` (2026-11-05).
+        set_cap = normalized_cap(LayoutOptions.from_config(options).factory_cap)
+        if set_cap is None:
+            set_cap = math.inf
         p3_recipe = RECIPES_P2_P3.get(product_name)
         if not p3_recipe:
             return None
@@ -2050,7 +2100,8 @@ def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter):
         best_n_p3 = 0
         for n in range(1, 20):
             n_each = [n * r for r in p2_ratios]
-            if any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap:
+            if (any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap
+                    or n > set_cap):
                 break
             n_aif = n + sum(n_each)
             est_links = (num_lps - 1) + n_aif + (1 if num_lps == 4 else 0)
@@ -2063,7 +2114,8 @@ def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter):
             num_lps -= 1
             for n in range(1, 20):
                 n_each = [n * r for r in p2_ratios]
-                if any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap:
+                if (any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap
+                        or n > set_cap):
                     break
                 n_aif = n + sum(n_each)
                 est_links = (num_lps - 1) + n_aif
@@ -2504,8 +2556,11 @@ def _build_p4_template(product_name, planet_type, cc_level, diameter, include_p2
     }
 
 
-def _gen_p2_to_p4_template(product_name, planet_type, cc_level, diameter):
+def _gen_p2_to_p4_template(product_name, planet_type, cc_level, diameter, options=None):
     """Template P2→P4 basé sur la géométrie Razkin, dimensionné au budget du CC.
+
+    `options` ne sert qu'à `factory_cap` (*Output per hour*), le nombre de HTF
+    au plus.
 
     Architecture (implantation pleine taille) :
       - jusqu'à 3 colonnes de LP en rangée horizontale à CENTER_LAT, Lo = +sp / 0 / -sp
@@ -2558,10 +2613,17 @@ def _gen_p2_to_p4_template(product_name, planet_type, cc_level, diameter):
     # n_htf = colonnes HTF/LP utilisées (max 3), arm_size = AIFs par bras P3 (max 6,
     # min 2*n_htf pour que les HTFs soient pleinement approvisionnés). Plus de budget
     # → plus de HTFs (débit P4), puis des bras mieux remplis (surplus de P3 à exporter).
+    #
+    # *Output per hour* : au plus ce nombre de HTF, un par jeu de production.
+    # Une colonie plafonnée est aussi équilibrée — exactement les deux usines
+    # P3 par intrant que mange chaque HTF — là où le plus qui tient prend les
+    # bras les plus larges que le budget permet et exporte le surplus de P3.
+    # Miroir de `generateP2ToP4` (2026-11-05).
+    cap = normalized_cap(LayoutOptions.from_config(options).factory_cap)
     best = None
-    for u in range(3, 0, -1):
+    for u in range(3 if cap is None else min(3, cap), 0, -1):
         lps_try = max(num_p3, u)
-        for a in range(6, 2 * u - 1, -1):
+        for a in range(6 if cap is None else 2 * u, 2 * u - 1, -1):
             n_aif = num_p3 * a
             n_links = (lps_try - 1) + u + n_aif
             if _try_budget(lps_try, n_aif, u, n_links, cc_level, diameter)[0]:

@@ -17,6 +17,7 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 - **Template Generation** — JSON templates for any PI product (P1–P4) across all planet types and Command Center levels (0–5)
 - **Eight Production Chains** — `P0→P1`, `P0→P2`, `P1→P2`, `P1→P3`, `P2→P3`, `P1→P4`, `P2→P4`, `P3→P4`
 - **Colonies sized to work, not just to fit** — Factory counts follow what the extractors actually produce and how often you are willing to collect, rather than filling the CPU budget with factories that would starve
+- **Output per hour** — Build a factory colony to a rate instead of to the Command Center, in whole production sets (Camera Drones: *Most that fits — 12/h*, *9/h — 15 factories*, *6/h*, *3/h*). A rate the colony cannot reach stays selected as *(asked)* and the panel says what was built instead. On a colony you arranged by hand it adds or removes whole sets in place, keeping your storage and your moves, and the storage suggestion never trades a set below it. Offered on `P1→P2`, `P1→P3`, `P2→P3`, `P2→P4` and `P3→P4`
 - **Material sources** — On `P0→P2`, each P1 input says where it comes from (*"Water — from Aqueous Liquids"*) and can be switched to *haul in*. An input the planet cannot dig is ticked and locked. Hauling both in is simply `P1→P2`, and the chain switches to say so
 - **Counters in the units the colony is built in** — On `P0→P2` a factory is a set: each Advanced Industry Facility brings its Basic ones with it, and an extractor set is one extractor per raw material dug. The fields are named *Advanced* and *Ext sets*, and one arrow click adds one whole set
 - **Manual override with live validation** — Set exact structure counts yourself, arm length included; the layout panel reports CPU, power, link load, material balance and how long storage lasts instead of silently refusing
@@ -53,6 +54,13 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 - **Ways to build this** — For a P3 or P4, every way one planet can build it: which inputs it makes and which a hauler brings. Each row is generated and costed — Command Center load, output per hour, m³ hauled per hour and per unit, how long a full load runs — and clicking one builds it on the planet
 - **Assign P2 per factory** — For `P1→P2`, give each Advanced Industry Facility its own P2 on the proven layout: only the schematics and route payloads are rewritten, never the pins, links or route paths. The window opens at the size its content needs, with the factory pickers in two columns on a large colony
 
+### Planning a production target
+
+- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes: what each one makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals for planets, factory planets, extraction planets and characters, at your planets per character
+- **Every planet is a real colony** — Each row is the colony Build generates for it, at your Command Center level and yield on a 5,000 km planet, so no count is an estimate of some other layout. **Copy JSON** puts its template on the clipboard; **Open in Build** puts that very colony on the planet. The plan stays where you left it on the way back
+- **Said out loud** — What a planet imports comes from planets of its own on the tier below, a by-product nothing uses is shown on its row (*"Also makes 15 Oxides/h that nothing in this plan uses"*), and a P2 that no planet type can extract on its own is made from P1, with a note saying why
+- **Customs tax** — Per hour and per month, on the game's fixed value per tier, for everything that leaves and enters a planet, at your rate. No prices and no network
+
 ### Finding a planet, keeping a colony
 
 - **Proximity Scout** — Scans every system within N jumps and lists their planets with type icons and radii. Runs entirely from a bundled SDE snapshot (8,490 systems, 67,693 PI planets): no network, no ESI outage, a 4-jump scan in under a millisecond. Choose the P1 you mean to extract and the planet filter narrows to the types that carry its raw material. Click any planet to build for it, with its type *and* radius carried across
@@ -69,6 +77,10 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 
 | | |
 |---|---|
+| ![The Planner: the planets a production target takes](18.png) | ![The Planner's extraction planets, one row per P1](19.png) |
+| **Planner** — 12 P4/h on *Extraction → P1 → P4*: 242 planets, 41 characters and the customs tax, with a template to copy or open for every kind of planet | **Extraction planets** — one row per P1, each on a planet type whose ground holds its raw material |
+| ![The Planner on Extraction → P2 → P4, with its notes](20.png) | ![A Planner planet opened on Build](21.png) |
+| **Another route** — *Extraction → P2 → P4*: a P2 no planet can extract on its own is made from P1, and the plan says so | **Open in Build** — the very colony the plan counted, on the planet |
 | ![Storage suggestion on a Nano-Factory colony](13.png) | ![Hovering a factory: its routes and details](14.png) |
 | **Storage suggestion** — a P1→P4 colony that lasts 39.9h of the 48h asked, and the button that fixes it | **Hover** — the rest of the colony fades, routes light up, details dock in the corner |
 | ![A mixed Nano-Factory colony picked from Ways to build this](11.png) | ![Bacteria extraction with manual counts](8.png) |
@@ -103,6 +115,11 @@ starts from the numbers you control and builds the colony those imply:
 - **Planet radius**. Link CPU and power scale with link length, and structures
   sit at fixed angles, so the same layout on a bigger planet costs more. This is
   why the Proximity Scout carries the radius across with the planet type.
+- **Output per hour** (optional). A factory colony holds the most the Command
+  Center fits unless you ask for a rate; then it holds the whole production
+  sets that rate takes, one top-tier factory with its feeders per set, still
+  stopped by the Command Center. A `P1→P3` Camera Drones colony at 9/h is three
+  sets: 15 factories, and 240/h of each P1 to haul in.
 
 ## Storage facilities
 

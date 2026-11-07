@@ -70,6 +70,12 @@ from src.services.mixed_p2 import (MIXED_CHAIN, MixedP2Error,
                                    normalize_assignments,
                                    summarize_mixed_p2_batch)
 from src.services.variants import enumerate_recipe_variants
+from src.services.build_output import (OutputTargetView, js_number, output_choices,
+                                       output_hint, output_target_view,
+                                       target_factory_cap)
+from src.services.planner_model import (PLANNER_RADIUS_KM, builder_config_for_stage,
+                                        create_default_planner_draft)
+from src.ui.planner_screen import PlannerScreen
 from src.services.layout_shapes import (SHAPE_MENU, SHAPES, STANDARD, apply_shape,
                                         available_shapes)
 from src.services.route_limits import (MAX_ROUTE_STRUCTURES, link_capacity_at_level,
@@ -183,8 +189,8 @@ ID_TO_COMMODITY = {tid: name for name, tid in NAME_TO_ID.items()}
 
 # Volume d'une marchandise (m³/unité) par type_id, et capacité du Launch Pad —
 # utilisés par l'infobulle « cycles avant LP plein ». Les volumes suivent la
-# convention COMMODITY_SIZE du projet (la moitié des m³ bruts d'EVE), pour que
-# tous les calculs de volume d'ici restent cohérents.
+# table COMMODITY_SIZE issue du SDE EVE, pour que tous les calculs de volume
+# d'ici restent cohérents.
 ID_TO_VOLUME = {tid: COMMODITY_SIZE[NAME_TO_TIER[name]]
                 for name, tid in NAME_TO_ID.items()}
 LAUNCHPAD_CAPACITY_M3 = 10000   # un Launch Pad contient 10 000 m³
@@ -1649,6 +1655,20 @@ class PIGeneratorApp:
         # Posé par la fenêtre des variantes tant qu'elle est ouverte, pour que
         # ses chiffres suivent les réglages au lieu de figer ceux de l'ouverture.
         self._variants_refresh = None
+        # *Output per hour* : le débit que l'utilisateur garde, en unités du
+        # produit par heure, ou None pour « le plus qui tient ». Gardé à travers
+        # un changement de produit, de chaîne, de planète ou de command center,
+        # parce qu'un débit est une habitude du joueur — *« I like to produce at
+        # 9 units/h on all my P1-P3 planets »* — et non le réglage d'une seule
+        # colonie. Jamais réécrit pour coller à ce qui a été bâti : l'alerte du
+        # champ dit l'écart. Pas sur le disque, comme le brouillon du webtool.
+        self.output_per_hour = None
+        # Le brouillon du Planner (2026-11-06) : tenu ici plutôt que par
+        # l'écran, pour qu'un plan survive à l'aller-retour vers Build — « Open
+        # in Build » quitte l'écran, et on revient au plan pour ouvrir la
+        # planète suivante — et à la reconstruction de l'interface.
+        self._planner_draft = create_default_planner_draft()
+        self._planner_screen = None
         # Toujours actif. Le travail qu'on n'a pas délibérément nommé est
         # exactement celui qu'on perdait à la fermeture d'une fenêtre.
         self._history = History(os.path.join(get_base_path(), "data",
@@ -1831,6 +1851,10 @@ class PIGeneratorApp:
         # coûterait une lecture du dossier des templates à chaque démarrage.
         self._screens["library"] = None
         self._screens["json"] = None
+        # Le Planner aussi : trente colonies à bâtir pour un plan que personne
+        # n'a encore demandé seraient du temps de démarrage pour rien.
+        self._screens["planner"] = None
+        self._planner_screen = None
         self._show_screen("build")
         # Toutes les autres fenêtres de l'appli pouvaient être tirées pour être
         # redimensionnées ; pas celle-ci, parce qu'elle est en overrideredirect et
@@ -2552,6 +2576,8 @@ class PIGeneratorApp:
                 self._build_library_screen(screen)
             elif name == "json":
                 self._build_json_screen(screen)
+            elif name == "planner":
+                self._planner_screen = PlannerScreen(self, screen)
         elif name == "library":
             # La grille se relit du disque : un template enregistré depuis la
             # dernère venue doit être là, et un supprimé ne doit plus y être.
@@ -3652,6 +3678,45 @@ class PIGeneratorApp:
             btn.bind("<Button-1>", _make_cc_click())
         self._cc_buttons = list(cc_frame.winfo_children())
 
+        # *Output per hour* (portage de l'outil web, 2026-11-05), juste après
+        # le command center : son niveau fixe le plus qui tient, et les deux se
+        # lisent ensemble. Une liste plutôt qu'un champ numérique : chaque choix
+        # est un pas délibéré, si bien qu'une colonie sur la scène est éditée
+        # une fois par choix et non à chaque chiffre tapé en route vers « 12 ».
+        # Le débit choisi vit sur l'application (`self.output_per_hour`), pas
+        # dans un widget, et survit donc à la reconstruction de l'interface.
+        #
+        # Compact, et absent là où il ne s'applique pas (extraction, P1 → P4,
+        # compteurs manuels, variantes) plutôt que grisé avec sa raison comme
+        # dans l'outil web : mesuré le 2026-11-06, le panneau d'une colonie
+        # P1 → P4 réclamait déjà 1 338 des 1 350 px qu'un écran de 1 440 lui
+        # laisse, et une rangée de plus y faisait rétrécir le texte. C'est la
+        # règle du bureau pour ce qui ne s'applique pas — la case Storage
+        # Facility et la rangée de longueur de bras font de même.
+        wrap = _px(300)
+        self.output_box = tk.Frame(grp5, bg=EVE["bg_card"])
+        row = tk.Frame(self.output_box, bg=EVE["bg_card"])
+        row.pack(fill=tk.X)
+        self.output_title = tk.Label(row, text="Output per hour", bg=EVE["bg_card"],
+                                     fg=EVE["fg_dim"], font=("Segoe UI", _fs(9)))
+        self.output_title.pack(side=tk.LEFT, padx=(0, 6))
+        self._output_display_var = tk.StringVar(value="Most that fits")
+        self.output_combo = ttk.Combobox(row, textvariable=self._output_display_var,
+                                         state="readonly", width=22,
+                                         font=("Segoe UI", _fs(9)))
+        self.output_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.output_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_output_pick())
+        # Une ligne dessous : l'alerte quand la colonie bâtie n'est pas le débit
+        # demandé, sinon le pas. Jamais les deux — l'alerte dit déjà le pas
+        # quand c'est lui qui manque.
+        self.output_hint = tk.Label(self.output_box, text="", bg=EVE["bg_card"],
+                                    fg=EVE["fg_dim"], font=("Segoe UI", _fs(8)),
+                                    anchor=tk.W, justify=tk.LEFT, wraplength=wrap)
+        self.output_note = tk.Label(self.output_box, text="", bg=EVE["bg_card"],
+                                    fg=EVE["orange"], font=("Segoe UI", _fs(8)),
+                                    anchor=tk.W, justify=tk.LEFT, wraplength=wrap)
+        self._output_choices = [("Most that fits", None)]
+
     def _build_step_layout(self, scroll_frame):
         """Étape 6 : l'implantation — rendement, forme, compteurs manuels, sources."""
         # ── ÉTAPE 6 : IMPLANTATION ────────────────────────────────────
@@ -3955,7 +4020,7 @@ class PIGeneratorApp:
         # cartes n'aurait pas de fin. Mais hériter de la hauteur que Build
         # voulait leur donnait une grille d'une rangée et demie. Ils réclament
         # donc une hauteur confortable, bornée à l'écran comme le reste.
-        if self._screen in ("library", "json"):
+        if self._screen in ("library", "json", "planner"):
             return _px(FIT_ROOMY_H)
         if self._screen != "build":
             return None
@@ -4197,7 +4262,101 @@ class PIGeneratorApp:
         if self.chain_var.get() == "P0 → P2 (Extraction)":
             hauled = imported_names(self._sourcing_legs())
             opts["imported_inputs"] = hauled or None
+        # *Output per hour* : le débit gardé tel quel — la scène compare sa
+        # valeur d'un réglage à l'autre pour décider d'ajouter ou de retirer
+        # des jeux — et le plafond qu'il impose au générateur, que
+        # `target_factory_cap` refuse quand le champ est grisé (compteurs
+        # manuels, variantes, chaîne d'extraction, P1 → P4).
+        opts["output_per_hour"] = getattr(self, "output_per_hour", None)
+        opts["factory_cap"] = target_factory_cap(
+            {"product_name": self.product_var.get(),
+             "chain_name": self.chain_var.get(),
+             "planet_type": self.planet_var.get(),
+             "layout": opts},
+            variants_on=self._variants_on())
         return opts
+
+    def _variants_on(self):
+        """« Ways to build this » est-il en jeu : sa fenêtre ouverte, ou une de
+        ses lignes sur la scène.
+
+        Miroir de `variantsEnabled` dans l'outil web, qui grise *Output per
+        hour* : le tableau compare chaque façon au plus qui tient, et un
+        plafond n'y pèserait que sur les lignes qui ont une chaîne.
+        """
+        return (getattr(self, "_variants_refresh", None) is not None
+                or getattr(self, "_variant_pick", None) is not None)
+
+    def _on_output_pick(self):
+        """Le débit choisi dans la liste *Output per hour* : gardé tel quel,
+        puis la colonie rebâtie — ou éditée en place, jeu par jeu, sur une
+        scène arrangée à la main (`stage_edit.step_output`).
+        """
+        label = self._output_display_var.get()
+        for text, value in self._output_choices:
+            if text == label:
+                self.output_per_hour = value
+                break
+        self._update_bom()
+
+    def _refresh_output_target(self):
+        """Redessine le champ *Output per hour* pour la config du panneau : sa
+        raison d'être grisé, ses débits, son pas et l'alerte.
+
+        Lit la colonie et l'analyse que `_update_bom` vient de faire, pour ne
+        rien rebâtir de ce qui est déjà là : la colonie montrée est celle du
+        débit demandé, et c'est aussi la plus grosse qui rentre quand aucun
+        débit n'est demandé.
+        """
+        combo = getattr(self, "output_combo", None)
+        if combo is None:
+            return
+        try:
+            config = self._bom_config()
+        except (AttributeError, tk.TclError):
+            return
+        layout = config["layout"]
+        built = None
+        most = None
+        if self.current_preview is not None and self.current_analysis is not None:
+            built = self.current_analysis
+            if layout.get("factory_cap") is None:
+                most = (self.current_preview, self.current_analysis)
+        try:
+            view = output_target_view(config, variants_on=self._variants_on(),
+                                      built_analysis=built, most=most,
+                                      service=self._template_service)
+        except Exception as exc:
+            _debug(f"_refresh_output_target failed: {exc}")
+            view = OutputTargetView(disabled_reason=None)
+        choices = output_choices(view, self.output_per_hour)
+        self._output_choices = choices
+        # La raison est gardée pour les tests et pour qui la cherche : le bloc,
+        # lui, disparaît (voir `_build_step_cc`).
+        self._output_reason = view.disabled_reason
+        try:
+            combo["values"] = [label for label, _value in choices]
+            current = next((label for label, value in choices
+                            if value == self.output_per_hour), choices[0][0])
+            self._output_display_var.set(current)
+            combo.state(["disabled"] if view.disabled_reason else ["!disabled"])
+            if view.disabled_reason:
+                self.output_box.pack_forget()
+                return
+            if not self.output_box.winfo_manager():
+                self.output_box.pack(fill=tk.X, padx=8, pady=(0, 8))
+            self.output_hint.pack_forget()
+            self.output_note.pack_forget()
+            if view.note:
+                self.output_note.config(text=view.note)
+                self.output_note.pack(fill=tk.X, pady=(2, 0))
+            else:
+                hint = output_hint(view)
+                if hint:
+                    self.output_hint.config(text=hint)
+                    self.output_hint.pack(fill=tk.X, pady=(2, 0))
+        except tk.TclError:
+            pass
 
     def _sourcing_legs(self):
         """Les jambes de la recette ouverte, choix de l'utilisateur compris.
@@ -4811,6 +4970,9 @@ class PIGeneratorApp:
         self._shape_note = None
         self._available_shapes = (STANDARD,)
         self._sync_chain_display()
+        # Le champ Output per hour se grise avec sa raison (« choose a chain
+        # first ») plutôt que de garder les débits de la colonie d'avant.
+        self._refresh_output_target()
         # Sans ça, le panneau d'implantation garde les compteurs de la colonie
         # d'avant : il décrirait une colonie qui n'existe plus.
         self._refresh_layout_panel()
@@ -4958,6 +5120,7 @@ class PIGeneratorApp:
                                                   self._layout_options())
                                  if self.current_preview is not None else None)
         self._sync_chain_display()
+        self._refresh_output_target()
         self._refresh_layout_panel()
         self._refresh_variants_popup()
         # Une fenêtre de résultats laissée ouverte suit les réglages…
@@ -5828,6 +5991,59 @@ class PIGeneratorApp:
         # dessins pour un seul retour du scanner.
         self._update_bom()
 
+    def _open_plan_stage(self, stage, plan_draft):
+        """« Open in Build » d'une ligne du Planner : la planète que le plan a
+        comptée, sur Build.
+
+        Tout le panneau, pas quelques champs, pour qu'un compteur manuel, une
+        forme, un stockage ou un débit laissés sur Build ne changent pas la
+        colonie qui s'ouvre : la config est celle de `builder_config_for_stage`,
+        celle-là même que le plan a générée. Une reconstruction, comme quand le
+        Scout pose une planète : une scène arrangée à la main revient à
+        l'aperçu du panneau. Miroir de `openPlanStage` dans l'outil web
+        (2026-11-06).
+        """
+        config = builder_config_for_stage(stage, plan_draft)
+        product, chain, planet = (config["product_name"], config["chain_name"],
+                                  config["planet_type"])
+        self._filling_panel = True
+        try:
+            display = next((d for d, n in zip(self._prod_display, self._prod_names)
+                            if n == product), product)
+            self.product_combo.set(display)
+            self._product_display_var.set(display)
+            self.product_var.set(product)
+            self._update_chain_list()
+            self._set_chain(chain)
+            self._on_chain_changed()
+            self._set_planet(planet)
+            self.diameter_var.set(str(PLANNER_RADIUS_KM))
+            self.cc_var.set(config["cc_level"])
+            self._refresh_cc_buttons()
+            layout = config["layout"]
+            self.sf_var.set(False)
+            self.interval_var.set(layout["collection_hours"])
+            self.yield_var.set(js_number(layout["yield_per_head"]))
+            self.shape_var.set(STANDARD)
+            self._shape_display.set(SHAPE_MENU[STANDARD])
+            if self.manual_var.get():
+                self.manual_var.set(False)
+                self.manual_frame.pack_forget()
+            # Les cases de sourçage se redessinent avec leurs défauts : tant
+            # que la signature ne correspond pas, le sol décide.
+            self._sources_signature = None
+            self.output_per_hour = None
+            self._variant_pick = None
+        finally:
+            self._filling_panel = False
+        # La scène se reconstruit sur la colonie du panneau quoi qu'elle porte :
+        # sans configuration à comparer, `follow` ne peut que reconstruire.
+        doc = (getattr(self, "_stage_state", None) or {}).get("doc")
+        if doc is not None:
+            doc["config"] = None
+        self._show_screen("build")
+        self._update_bom()
+
     def _current_config(self, product=None):
         """La config que les générateurs attendent, depuis l'état de l'UI."""
         try:
@@ -5904,6 +6120,11 @@ class PIGeneratorApp:
             self._variants_refresh = None
             _update_window_config("variants_geometry", popup.geometry())
             popup.destroy()
+            # Le tableau fermé, un débit demandé reprend la main sur la
+            # colonie : le panneau la rebâtit plafonnée. Après coup, parce que
+            # cette fermeture part aussi de `_refresh`, en plein `_update_bom`.
+            if self.output_per_hour is not None:
+                self.root.after_idle(self._update_bom)
 
         self._build_title_bar(popup, "Ways to build this", close_popup)
         self._add_resize_handles(popup)
@@ -6154,6 +6375,11 @@ class PIGeneratorApp:
 
         popup.update_idletasks()
         _refresh()
+        # Le tableau compare chaque façon au plus qui tient : tant qu'il est
+        # ouvert, *Output per hour* se grise et la colonie du panneau perd son
+        # plafond, comme dans l'outil web quand « Ways to build this » est coché.
+        if self.output_per_hour is not None:
+            self.root.after_idle(self._update_bom)
         popup.lift()
         popup.focus_force()
 

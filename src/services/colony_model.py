@@ -948,6 +948,33 @@ def remove_production_set(model):
     return working
 
 
+def add_production_set(model):
+    """Ajoute un jeu de production entier, produit d'abord puis chacun de ses
+    intrants, chaque usine posée par la même règle qu'`add_factory`, en
+    reparsant la colonie entre chaque. Refuse le jeu entier si un membre ne
+    trouve pas de place.
+
+    Existe pour *Output per hour* sur une colonie déjà posée : monter de 9/h à
+    12/h sur un P1 → P3 ajoute une usine P3 et ses quatre usines P2 sans
+    toucher à ce que quelqu'un a placé ou ajouté. Le miroir de
+    `remove_production_set`, avec le même ordre de membres ; miroir de
+    `addProductionSet` dans l'outil web (2026-11-05).
+    """
+    members = production_set_members(model.pins)
+    if members is None:
+        raise EditError("this colony has no production set to add")
+    # Une usine à la fois, reparsée entre chaque, pour que chaque placement
+    # voie les précédents — la règle qu'`add_factory` suit pour un jeu
+    # Basic→Advanced. Un refus sort de la boucle par exception, ce qui laisse
+    # le modèle de l'appelant tel quel : le jeu se pose entier ou pas du tout.
+    working = model
+    for product, per_set in members:
+        for _ in range(per_set):
+            working = parse_colony(_place_factory(working, product))
+    _assert_extraction_feeds_itself(working.to_template())
+    return working
+
+
 def _place_extractor(model, resource):
     """ECU copié du premier extracteur de `resource` (de n'importe laquelle si None).
 

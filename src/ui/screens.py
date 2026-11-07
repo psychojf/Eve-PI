@@ -13,8 +13,9 @@ décision sur l'outil plutôt que sur la colonie. Le bureau n'a jamais eu cette
 séparation, et ne la gagne pas ici.
 """
 
-# L'ordre du rail.
-RAIL_SCREENS = ("build", "library", "scout", "json", "setup")
+# L'ordre du rail. « planner » après Build depuis le 2026-11-06, comme
+# `APP_SCREENS` dans l'outil web.
+RAIL_SCREENS = ("build", "planner", "library", "scout", "json", "setup")
 
 # (nom, libellé du rail, ce que l'écran sert à faire)
 #
@@ -22,6 +23,7 @@ RAIL_SCREENS = ("build", "library", "scout", "json", "setup")
 # le rail se lise au survol comme il se lit à l'œil.
 RAIL_ITEMS = (
     ("build",   "Build",   "Build a colony"),
+    ("planner", "Planner", "Plan the planets a production target takes"),
     ("library", "Library", "Browse saved templates"),
     ("scout",   "Scout",   "Find planets near a system"),
     ("json",    "JSON",    "Inspect and edit raw JSON"),
@@ -39,6 +41,7 @@ RAIL_ITEMS = (
 # et le compte à côté de son propre titre dit déjà ce qui est à l'écran.
 SCREEN_MODE_LABELS = {
     "build": "Create / Edit template",
+    "planner": "Plan planets and templates",
     "library": None,
     "scout": "Find planets",
     "json": "Import / Export",
@@ -68,8 +71,13 @@ SCREEN_MODE_LABELS = {
 #
 # `False` veut dire « bouton » : la destination s'ouvre en fenêtre et la
 # sélection du rail reste où elle était.
+#
+# « Planner » (2026-11-06, portage de l'outil web) : un écran, juste après
+# Build, comme dans le rail du webtool — le plan mène à Build par « Open in
+# Build », et revenir au plan pour ouvrir la planète suivante est un clic.
 DESKTOP_RAIL = (
     ("build",   "Build",            "Build a colony",                True),
+    ("planner", "Planner",          "Plan the planets a production target takes", True),
     ("library", "Library",          "Browse saved templates",        True),
     ("scout",   "Proximity Scout",  "Find planets near a system",    False),
     ("json",    "JSON",             "Import and export raw JSON",    True),

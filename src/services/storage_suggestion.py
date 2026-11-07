@@ -123,8 +123,12 @@ def _grow_storage(start, start_hours, options):
     return best, "no-gain"
 
 
-def storage_suggestion(template, collection_hours, yield_per_head):
+def storage_suggestion(template, collection_hours, yield_per_head, min_sets=1):
     """Combien d'entrepôts amèneraient une colonie à son intervalle de ramassage.
+
+    `min_sets` est le moins de jeux de production que l'échange peut laisser :
+    les jeux qu'*Output per hour* a demandés (2026-11-05). Un par défaut, ce
+    qui est l'échange de toujours.
 
     Route d'abord la colonie — voir `_route_all`, et `count` 0 pour celles à
     qui rien d'autre ne manque — puis ajoute des entrepôts un à un avec
@@ -176,23 +180,27 @@ def storage_suggestion(template, collection_hours, yield_per_head):
                      if routed_analysis["buffer_hours"] > base["buffer_hours"] else None)
     if stopped != "budget":
         return routing_alone or StorageSuggestion("none", reason=stopped)
-    return (_trade_for_storage(routed, base, options)
+    return (_trade_for_storage(routed, base, options, min_sets)
             or routing_alone
             or StorageSuggestion("none", reason="budget"))
 
 
-def _trade_for_storage(model, base, options):
-    """Le moins de jeux de production qui achètent un stockage à l'intervalle, sinon le plus d'heures."""
+def _trade_for_storage(model, base, options, min_sets=1):
+    """Le moins de jeux de production qui achètent un stockage à l'intervalle,
+    sinon le plus d'heures — sans jamais en laisser moins que `min_sets`, pour
+    qu'un débit choisi ne soit pas échangé dans le dos de l'utilisateur.
+    """
     members = production_set_members(model.pins)
     sets = production_set_count(model.pins)
-    if members is None or sets is None or sets < 2:
+    floor = max(1, min_sets)
+    if members is None or sets is None or sets <= floor:
         return None
     product_name = ID_TO_NAME.get(members[0][0], "")
     before = base["exports"].get(product_name, 0)
 
     working = model
     best = None
-    for removed in range(1, sets):
+    for removed in range(1, sets - floor + 1):
         try:
             # Routée de nouveau après la coupe : retirer un jeu libère les pads
             # qui le nourrissaient, et les heures d'où l'on mesure doivent être
@@ -220,8 +228,14 @@ def _trade_for_storage(model, base, options):
 _CHAIN_TIERS = re.compile(r"^P(\d) → P(\d) \(Factory\)$")
 
 
-def higher_tier_chain(config):
+def higher_tier_chain(config, variants_on=False):
     """Le même produit fabriqué à partir d'un palier plus haut, quand une chaîne d'usines existe.
+
+    Chaque chaîne est bâtie à son propre plafond d'*Output per hour*, recalculé
+    depuis le débit gardé (`variants_on` le grise, comme sur le panneau) : à
+    débit demandé, les deux colonies font la même sortie, ce que le bouton dit
+    alors (« the same output »). Miroir de `previewBuilder(reconcileBuilderDraft(
+    {...draft, chainName}))` dans l'outil web.
 
     Pour une colonie qui n'a rien à échanger : une colonie P1 → P4 est un seul
     jeu de production, donc aucun jeu ne peut partir pour faire de la place.
@@ -251,6 +265,9 @@ def higher_tier_chain(config):
     if target is None:
         return None
 
+    # Import tardif : build_output importe ce que ce module importe déjà, et
+    # rien ici n'en a besoin avant la recherche d'une chaîne.
+    from src.services.build_output import target_factory_cap
     service = TemplateService()
     options = config.get("layout") or {}
 
@@ -258,10 +275,14 @@ def higher_tier_chain(config):
         """L'analyse de la colonie que cette chaîne générerait, ou None si elle
         ne se bâtit pas.
         """
-        template = service.generate({**config, "chain_name": chain_name})
+        chained = {**config, "chain_name": chain_name}
+        layout = dict(options)
+        layout["factory_cap"] = target_factory_cap({**chained, "layout": layout},
+                                                   variants_on=variants_on)
+        template = service.generate({**chained, "layout": layout})
         if template is None:
             return None
-        return analyze_template(template, options)
+        return analyze_template(template, layout)
 
     before, after = made(chain), made(target)
     if before is None or after is None:

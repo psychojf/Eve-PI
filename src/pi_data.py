@@ -51,7 +51,7 @@ NAME_TO_ID = {name: tid for items in COMMODITIES.values() for name, tid in items
 
 NAME_TO_TIER = {name: tier for tier, items in COMMODITIES.items() for name in items}
 
-COMMODITY_SIZE = {"P0": 0.01, "P1": 0.38, "P2": 1.5, "P3": 6.0, "P4": 100.0}  # m³/unité, valeurs EVE
+COMMODITY_SIZE = {"P0": 0.005, "P1": 0.19, "P2": 0.75, "P3": 3.0, "P4": 50.0}  # m³/unité, volumes du SDE EVE
 
 RECIPES_P0_P1 = {
     "Bacteria":           {"input": [("Micro Organisms", 3000)],    "output": 20},

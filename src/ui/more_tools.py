@@ -41,8 +41,10 @@ RECOMMENDED_TOOLS = (
      "planet finder need no account."),
 )
 
-# Le salon où les rapports de bug atterrissent.
-BUG_REPORT_URL = "https://discord.gg/zBkQ5rXWc"
+# Le salon où les rapports de bug atterrissent. L'invitation est celle de
+# l'outil web depuis son changement de lien (`LegalSupport.tsx`, après le
+# 2026-10-07) : les deux boutons mènent au même salon.
+BUG_REPORT_URL = "https://discord.gg/xKdTEQMMb"
 
 # Les conditions d'utilisation, en sections (titre, corps).
 #

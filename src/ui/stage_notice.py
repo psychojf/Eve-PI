@@ -43,6 +43,22 @@ STORAGE_NOTE = ("Storage facilities do not receive imports: on each visit, move 
                 "the inputs into them with an Expedited Transfer from a launch pad.")
 
 
+def chain_switch_output_text(ratio):
+    """Ce que le bouton « Make it from P2 instead » dit de la production : un
+    multiple, la même, ou un pourcentage.
+
+    Existe parce qu'avec *Output per hour* les deux chaînes sont construites au
+    même débit, et « 100% of the output » lisait comme un chiffre à comparer
+    alors qu'il n'y a rien à comparer. Entre 95 % et 105 %, c'est la même.
+    Miroir de `chainSwitchOutputText` dans l'outil web (2026-11-05).
+    """
+    if ratio >= 1.05:
+        return f"{format_hours(ratio)}× the output"
+    if ratio > 0.95:
+        return "the same output"
+    return f"{round(ratio * 100)}% of the output"
+
+
 def storage_offer_text(suggestion, switch=None):
     """Les mots de la suggestion de stockage, ceux de l'outil web.
 
@@ -54,9 +70,7 @@ def storage_offer_text(suggestion, switch=None):
         offer = {"sentence": _NO_STORAGE.get(suggestion.reason, ""),
                  "action": None, "note": None, "switch": None, "switch_note": None}
         if switch is not None:
-            ratio = switch.output_ratio
-            share = (f"{format_hours(ratio)}× the output" if ratio >= 1.05
-                     else f"{round(ratio * 100)}% of the output")
+            share = chain_switch_output_text(switch.output_ratio)
             short_chain = switch.chain_name.replace(" (Factory)", "")
             offer["switch"] = (f"Make it from {switch.from_tier} instead "
                                f"({short_chain}) — {share}")

@@ -662,14 +662,22 @@ class StageView:
         hours = self.app.interval_var.get()
         if self.doc.get("source") == "mixed" or not analysis["buffer_hours"] < hours:
             return None
-        yield_per_head = self.app._layout_options()["yield_per_head"]
+        layout = self.app._layout_options()
+        yield_per_head = layout["yield_per_head"]
+        # Les jeux qu'*Output per hour* a demandés, quand la colonie de la
+        # scène est celle du brouillon : l'échange ne doit pas la faire passer
+        # sous le débit choisi. Une colonie de la bibliothèque ou d'un fichier
+        # ne répond à aucun brouillon et s'échange comme avant. Miroir de
+        # `minSets` dans `BuilderScreen` (2026-11-05).
+        min_sets = ((layout.get("factory_cap") or 1)
+                    if self.doc.get("source") == "draft" else 1)
         key = (json.dumps(shown, sort_keys=True, default=str), hours, yield_per_head,
-               self.doc.get("source"))
+               self.doc.get("source"), min_sets)
         cached = self.view_state.get("storage_offer")
         if cached is not None and cached[0] == key:
             return cached[1]
         offer = None
-        suggestion = storage_suggestion(shown, hours, yield_per_head)
+        suggestion = storage_suggestion(shown, hours, yield_per_head, min_sets)
         if suggestion is not None:
             switch = None
             # La dernière réponse quand rien ne tient et que rien ne s'échange :
@@ -677,7 +685,8 @@ class StageView:
             # colonie du brouillon, puisque c'est sa chaîne qui change.
             if (suggestion.kind == "none" and suggestion.reason == "budget"
                     and self.doc.get("source") == "draft"):
-                switch = higher_tier_chain(self.app._bom_config())
+                switch = higher_tier_chain(self.app._bom_config(),
+                                           variants_on=self.app._variants_on())
             offer = {"suggestion": suggestion, "switch": switch, "requested": hours}
         self.view_state["storage_offer"] = (key, offer)
         return offer

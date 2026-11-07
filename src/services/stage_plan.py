@@ -50,8 +50,11 @@ _SHAPE = "shape"
 _RETUNING = ("cc_level", "planet_diameter")
 
 # Chacun a son opération dans colony_model, et chacune garde les positions.
+# « output_per_hour » (*Output per hour*, 2026-11-05) : des jeux de production
+# entiers, en place — le débit est un nombre de jeux dans une autre unité, et
+# l'éditeur les ajoute ou les retire sans bouger ce qui reste.
 _EDITING = ("factories", "extractors", "heads", "launch_pads", "storage",
-            "yield_per_head")
+            "yield_per_head", "output_per_hour")
 
 # Aucune édition ne sait rallonger un bras : les pins d'un bras sont posés à
 # l'espacement du template et changer la longueur les repose tous.
