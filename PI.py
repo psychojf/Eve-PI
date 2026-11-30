@@ -13,7 +13,8 @@ Proximity Scout (`src/ui/scout_panel`). Chacun garde ici un délégué au même
 nom et à la même signature, pour que rien d'autre n'ait eu à changer. Ils
 importent ce module tard et lisent ses noms à l'appel : `EVE` est recoloré
 sur place à chaque changement de thème, et `_fs`/`_px` lisent l'échelle du
-texte au moment où on les appelle.
+texte au moment où on les appelle. Cela suppose une seule copie de ce module
+en mémoire, d'où l'alias `PI` posé plus bas quand il tourne comme script.
 
 Deux règles valent partout. Toute taille de police passe par `_fs()` —
 l'échelle du texte est un réglage de lisibilité, et une taille écrite en
@@ -42,6 +43,18 @@ import datetime
 import traceback
 import ctypes
 import ssl
+
+# Lancé comme script — `python PI.py`, ou l'exe PyInstaller dont PI.py est
+# l'entrée — ce module s'appelle « __main__ ». Les modules de src/ui le relisent
+# par un `import PI` tardif (Planner, Proximity Scout, scène, carte, notices) :
+# sans cet alias, cet import chargeait une seconde copie de ce fichier, avec sa
+# propre palette EVE — le thème par défaut, jamais recoloré — et sa propre
+# échelle de texte, jamais relue. Le 2026-11-30, en Blood Raiders, le Planner,
+# le Scout et la moitié droite de Build restaient bleu marine et cyan. Posé
+# avant les imports de src : n'importe lequel peut demander PI en chargeant.
+# Garde : tests/test_single_module.py.
+if __name__ == "__main__":
+    sys.modules.setdefault("PI", sys.modules[__name__])
 
 from src.debug_log import _debug
 from src.pi_data import (
@@ -3372,7 +3385,7 @@ class PIGeneratorApp:
         content.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
 
         ttk.Label(content, text="EVE Online — PI Template Generator", style="Header.TLabel").pack(anchor=tk.W, pady=(0,5))
-        ttk.Label(content, text="Version 5.0", style="Sub.TLabel").pack(anchor=tk.W)
+        ttk.Label(content, text="Version 5.2", style="Sub.TLabel").pack(anchor=tk.W)
         ttk.Label(content, text="\nBased on the Planetary Interaction Template\nGenerator spreadsheet by Razkin.").pack(anchor=tk.W)
         # Le crédit de la bibliothèque livrée a été retiré le 12/08/2026 : la
         # bibliothèque ne contient plus que les colonies bâties par l'utilisateur, donc
