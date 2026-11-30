@@ -13,21 +13,42 @@ si bien qu'un compte n'est jamais l'estimation d'une autre colonie, et
 « Open in Build » montre exactement la planète comptée. Aucun prix et aucun
 réseau : ce que vaut un plan est une question pour plus tard (choix de JF :
 *« no cost looking or esi calls please »*).
+
+Depuis le 2026-11-30, portage de l'outil web du 2026-11-19 : chaque ligne peut
+prendre, au lieu de la colonie auto-générée, une colonie du joueur — de sa
+bibliothèque ou collée — à condition qu'elle tourne la même chaîne que la
+ligne (`template_chain`). Le moteur de groupes (fixes / le reste) est porté
+entier ; l'écran ne fait que des lignes à un groupe, comme le web.
 """
 from __future__ import annotations
 
 import math
+from decimal import ROUND_HALF_UP, Decimal
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from src.pi_data import (CHAINS, COMMODITIES, DEFAULT_COLLECTION_HOURS,
                          DEFAULT_YIELD_PER_HEAD, HTIF_PLANET_TYPES, NAME_TO_TIER,
                          PLANET_RESOURCES, PLANET_TYPES)
-from src.services.template_service import TemplateService, analyze_template, find_recipe
+from src.services.template_service import (ID_TO_NAME, STRUCT_ID_TO_NAME, TemplateService,
+                                           analyze_template, find_recipe)
 
 _TIER_ORDER = ("P0", "P1", "P2", "P3", "P4")
 _PLANNED_TIERS = ("P4", "P3", "P2", "P1")
 _EPSILON = 1e-9
+# Le plus grand entier qu'un nombre JavaScript tient exactement :
+# `Number.isSafeInteger` du web borne un compte de planètes saisi.
+_MAX_SAFE_INTEGER = 2 ** 53 - 1
+
+# Les usines, celles dont le schéma dit quel niveau une colonie fabrique sur
+# place. Miroir de `PRODUCTION_FACILITIES` (analysis.ts) ; écrit ici plutôt que
+# pris à `colony_model`, qui importe ce qui importe ce module.
+_PRODUCTION_FACILITIES = frozenset({"Basic Industry Facility",
+                                    "Advanced Industry Facility",
+                                    "High-Tech Industry Facility"})
+# Le type de planète d'un gabarit, par son `Pln` : un gabarit collé ne dit pas
+# son type autrement.
+_PLANET_BY_ID = {planet_id: name for name, planet_id in PLANET_TYPES.items()}
 
 # Le rayon de la planète de chaque colonie du plan : celui que Build prend par
 # défaut (`DEFAULT_PLANET_RADIUS_KM` de l'outil web), et ce que l'écran annonce.
@@ -50,6 +71,61 @@ class PlanTarget:
 
 
 @dataclass(frozen=True)
+class GroupSource:
+    """D'où vient la colonie d'un groupe : générée (« live ») ou gabarit du
+    joueur (« template »).
+
+    `planet_type` ne sert qu'à « live » : le type choisi, None pour le premier
+    possible. `origin` (« library » ou « pasted »), `name` et `template` ne
+    servent qu'à « template » : la ligne garde le nom et une copie du gabarit,
+    pas un chemin, comme le web garde le nom et pas l'identifiant de stockage.
+    """
+    kind: str
+    planet_type: Optional[str] = None
+    origin: Optional[str] = None
+    name: Optional[str] = None
+    template: Optional[dict] = None
+
+
+@dataclass(frozen=True)
+class PlanGroupDraft:
+    """Un groupe de planètes d'une ligne, tel que l'écran le règle.
+
+    `planets` : un nombre fixe de planètes, ou None pour couvrir le reste du
+    besoin. Miroir de `PlanGroupDraft` dans l'outil web.
+    """
+    id: str
+    source: GroupSource
+    planets: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class PlanGroup:
+    """Un groupe compté : sa colonie, ce qu'une planète fait, et combien il en faut.
+
+    `source` : « live », « library » ou « pasted ». `fixed` : un compte saisi
+    plutôt que le reste. `problem` : pourquoi ce groupe ne compte pas ; les
+    autres groupes de la ligne gardent leurs planètes.
+    """
+    id: str
+    source: str
+    name: str
+    chain_name: Optional[str]
+    role: str
+    planet_type: Optional[str]
+    planet_types: tuple
+    template: Optional[dict]
+    per_planet_per_hour: float
+    supplied_per_hour: float
+    planets_exact: float
+    planets: int
+    fixed: bool
+    imports_per_hour: dict
+    surplus_per_hour: dict
+    problem: Optional[str]
+
+
+@dataclass(frozen=True)
 class PlannerDraft:
     """Tout ce que l'écran Planner règle.
 
@@ -58,7 +134,8 @@ class PlannerDraft:
     tableur. Gardé tel que demandé même quand il ne va plus aux produits, pour
     qu'un P4 retiré puis remis retrouve sa route ; `route_for_draft` le relit
     contre les produits du moment. `planet_choices` : le type de planète choisi
-    pour une étape, par `stage_key`.
+    pour une étape, par `stage_key`. `groups` : les groupes d'une ligne, par
+    produit ; une ligne absente prend la colonie auto-générée.
     """
     targets: tuple = ()
     via: tuple = ("P1",)
@@ -67,6 +144,7 @@ class PlannerDraft:
     tax_rate_percent: float = 10
     planets_per_character: int = 6
     planet_choices: dict = field(default_factory=dict)
+    groups: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -93,8 +171,10 @@ class PlanStage:
     bâtir. `imports_per_hour` / `surplus_per_hour` : ce que toutes les planètes
     de l'étape font entrer, et ce qu'elles font en plus que rien n'utilise.
     `note` : ce que le plan a décidé à la place du joueur, dit tout haut.
-    `problem` : pourquoi la colonie ne peut pas se bâtir ; ses planètes ne
-    comptent pas.
+    `problem` : pourquoi la colonie auto-générée ne peut pas se bâtir ; ses
+    planètes ne comptent pas. `groups` : les groupes comptés, le premier donnant
+    le type de planète et le gabarit de la ligne. `shortfall_per_hour` : ce que
+    des groupes tous fixes laissent manquer.
     """
     key: str
     chain_name: str
@@ -112,6 +192,8 @@ class PlanStage:
     surplus_per_hour: dict
     note: Optional[str]
     problem: Optional[str]
+    groups: tuple = ()
+    shortfall_per_hour: float = 0
 
 
 @dataclass(frozen=True)
@@ -457,60 +539,379 @@ def _scaled(per_planet, planets):
     return {name: per_hour * planets for name, per_hour in per_planet.items()}
 
 
-def _plan_stage(product_name, tier, path, draft, demand_per_hour):
-    """Une étape du plan : la colonie, ce qu'une planète fait, et combien il en faut.
+def _explicit_groups_for(draft, product_name):
+    """Les groupes enregistrés pour ce produit, ou None.
 
-    Existe pour que chaque nombre de planètes vienne d'une colonie que Build
-    sait construire. Ce qu'une planète importe ou fait en trop est lu dans
-    l'analyse de cette colonie, jamais recalculé à part.
+    Existe pour garder le choix d'une ligne quand la route change : les groupes
+    vivent par produit, pas par étape.
     """
-    supplier_chain, note = _supplier_for(product_name, tier, path)
-    chain_name = supplier_chain or "P0 → P1 (Extraction)"
-    key = stage_key(chain_name, product_name)
-    planet_types = _planet_types_for(chain_name, product_name)
-    chosen = draft.planet_choices.get(key)
-    planet_type = (chosen if chosen is not None and chosen in planet_types
-                   else (planet_types[0] if planet_types else None))
-    base = dict(key=key, chain_name=chain_name, product_name=product_name, tier=tier,
-                role="extraction" if CHAINS[chain_name].get("extracts") else "factory",
-                planet_types=planet_types, planet_type=planet_type,
-                demand_per_hour=demand_per_hour, note=note)
+    groups = (draft.groups or {}).get(product_name)
+    return tuple(groups) if groups else None
 
-    def refused(problem):
-        """L'étape qui ne se bâtit pas, avec sa raison et aucune planète."""
-        return PlanStage(**base, template=None, per_planet_per_hour=0, planets_exact=0,
-                         planets=0, imports_per_hour={}, surplus_per_hour={},
-                         problem=problem)
 
-    if supplier_chain is None:
-        return refused(f"No chain makes {product_name} on this route.")
-    if planet_type is None:
-        return refused(f"No planet type can hold a {chain_name} colony for {product_name}.")
-    template, analysis, why = _built(builder_config_for(product_name, chain_name,
-                                                        planet_type, draft))
-    if template is None:
-        return refused(why)
+def _implicit_group_for(draft, product_name, chain_name, candidates):
+    """Le groupe auto-généré d'une ligne sans groupe, sur le type de planète
+    retenu pour l'étape tant qu'il convient encore.
 
+    Existe pour qu'une ligne jamais touchée garde le choix de planète fait
+    avant que les groupes existent (`planet_choices`).
+    """
+    chosen = None if chain_name is None else draft.planet_choices.get(
+        stage_key(chain_name, product_name))
+    return PlanGroupDraft(
+        id="default",
+        source=GroupSource("live", planet_type=chosen if chosen is not None
+                           and chosen in candidates else None),
+        planets=None)
+
+
+def groups_for_product(draft, product_name):
+    """Les groupes d'une ligne pour l'écran : ceux enregistrés, ou la colonie
+    auto-générée qui couvre le besoin.
+
+    Miroir de `groupsForProduct` dans l'outil web.
+    """
+    explicit = _explicit_groups_for(draft, product_name)
+    if explicit is not None:
+        return explicit
+    tier = _planned_tier(product_name)
+    route = route_for_draft(draft)
+    chain_name = (None if tier is None or route is None
+                  else _supplier_for(product_name, tier, route.via)[0])
+    candidates = () if chain_name is None else _planet_types_for(chain_name, product_name)
+    return (_implicit_group_for(draft, product_name, chain_name, candidates),)
+
+
+def with_groups(draft, product_name, groups):
+    """Le brouillon avec les groupes d'une ligne remplacés, les autres intacts.
+
+    Aucun groupe ramène la ligne à la colonie auto-générée. Miroir de
+    `withGroups`.
+    """
+    updated = {**(draft.groups or {}), product_name: tuple(groups)}
+    if not groups:
+        del updated[product_name]
+    return replace(draft, groups=updated)
+
+
+def builder_config_for_group(stage, group, draft):
+    """La config de Build qui ouvre la colonie générée d'un groupe, ou None
+    pour un gabarit du joueur, qui s'ouvre tel quel.
+
+    Existe pour « Open in Build » d'une ligne : un groupe « live » s'ouvre avec
+    son propre type de planète et sa chaîne. Miroir de `builderPatchForGroup`.
+    """
+    if group.source == "live" and group.chain_name is not None:
+        return builder_config_for(stage.product_name, group.chain_name,
+                                  group.planet_type, draft)
+    return None
+
+
+def _add_rates(total, rates):
+    """Additionne des débits par produit dans `total`.
+
+    Existe pour transmettre chaque import d'une ligne à son fournisseur, tous
+    groupes confondus.
+    """
+    for name, per_hour in rates.items():
+        total[name] = total.get(name, 0) + per_hour
+
+
+def _group_rates(group, analysis, product_name, fixed_planets, remaining):
+    """Les débits d'un groupe : au plein régime pour un compte fixe, au prorata
+    du besoin pour celui qui prend le reste.
+
+    Existe pour que chaque nombre vienne de l'analyse de la colonie du groupe,
+    jamais recalculé à part. Miroir de `groupRates`.
+    """
+    makes_nothing = (f"This colony makes no {product_name}." if group.source == "live"
+                     else f"This template makes no {product_name}.")
     # Des têtes qui ne nourrissent pas toutes les usines : la colonie ne fait
     # que la part que le sol lui donne.
     demand = analysis.get("p0_demand_h", 0)
     fed = min(1, analysis.get("p0_supply_h", 0) / demand) if demand > _EPSILON else 1
     per_planet = analysis["exports"].get(product_name, 0) * fed
     if per_planet <= _EPSILON:
-        return refused(f"This colony makes no {product_name}.")
+        # Un gabarit du joueur garde sa colonie : il peut la rouvrir pour voir
+        # pourquoi elle ne convient pas.
+        return replace(group, template=None if group.source == "live" else group.template,
+                       problem=makes_nothing)
+    if fixed_planets is None and remaining <= _EPSILON:
+        return replace(group, per_planet_per_hour=per_planet)
+
+    planets_exact = fixed_planets if fixed_planets is not None else remaining / per_planet
+    supplied = remaining if fixed_planets is None else fixed_planets * per_planet
+    planets = (fixed_planets if fixed_planets is not None
+               else max(1, math.ceil(planets_exact - _EPSILON)))
     # Un extracteur affamé montre son propre manque comme un « import » de P0
     # que personne ne transporte : il est déjà compté dans `fed`.
     imports_per_planet = {name: per_hour for name, per_hour in analysis["imports"].items()
                           if NAME_TO_TIER.get(name) != "P0"}
     surplus_per_planet = {name: per_hour for name, per_hour in analysis["exports"].items()
                           if name != product_name and NAME_TO_TIER.get(name) != "P0"}
-    planets_exact = demand_per_hour / per_planet
-    return PlanStage(**base, template=template, per_planet_per_hour=per_planet,
-                     planets_exact=planets_exact,
-                     planets=max(1, math.ceil(planets_exact - _EPSILON)),
-                     imports_per_hour=_scaled(imports_per_planet, planets_exact),
-                     surplus_per_hour=_scaled(surplus_per_planet, planets_exact),
-                     problem=None)
+    surplus = _scaled(surplus_per_planet, planets_exact)
+    if supplied > remaining:
+        surplus[product_name] = supplied - remaining
+    return replace(group, per_planet_per_hour=per_planet, supplied_per_hour=supplied,
+                   planets_exact=planets_exact, planets=planets,
+                   imports_per_hour=_scaled(imports_per_planet, planets_exact),
+                   surplus_per_hour=surplus)
+
+
+def _primary_export(analysis):
+    """Le produit le plus avancé qu'une colonie exporte, ou None s'il y en a
+    deux au même niveau.
+
+    Existe parce que le surplus d'un étage inférieur ne doit pas masquer
+    l'export principal. Miroir de `primaryExport`.
+    """
+    highest = ""
+    product = None
+    for name in analysis["exports"]:
+        tier = NAME_TO_TIER.get(name)
+        if tier is None or tier < highest:
+            continue
+        product = None if tier == highest else name
+        highest = tier
+    return product
+
+
+def _has_extraction(template):
+    """Vrai si une unité d'extraction a des têtes : sans tête, elle ne nourrit
+    rien en P0.
+    """
+    return any((pin.get("H") or 0) > 0
+               and STRUCT_ID_TO_NAME.get(pin.get("T")) == "Extractor Control Unit"
+               for pin in template.get("P", []))
+
+
+def _chain_for_analysis(template, analysis):
+    """La chaîne qu'une colonie tourne vraiment, ou None.
+
+    Existe pour la règle de JF : une ligne de la section P3 → P4 n'offre que des
+    colonies P3 → P4. La chaîne se lit sur les usines posées (le niveau sous le
+    plus bas qu'elles fabriquent), pas sur l'import le plus bas : une colonie
+    Nano-Factory P3 → P4 importe un P1 et reste P3 → P4. Miroir de
+    `chainForAnalysis`.
+    """
+    product = _primary_export(analysis)
+    target = None if product is None else NAME_TO_TIER.get(product)
+    if target is None:
+        return None
+    if _has_extraction(template):
+        return _chain_between("P0", target)
+    lowest = len(_TIER_ORDER)
+    for pin in template.get("P", []):
+        structure = STRUCT_ID_TO_NAME.get(pin.get("T"))
+        if structure not in _PRODUCTION_FACILITIES or pin.get("S") is None:
+            continue
+        output = ID_TO_NAME.get(pin.get("S"))
+        tier = None if output is None else NAME_TO_TIER.get(output)
+        if tier is not None:
+            lowest = min(lowest, _rank(tier))
+    if not 0 < lowest < len(_TIER_ORDER):
+        return None
+    return _chain_between(_TIER_ORDER[lowest - 1], target)
+
+
+def _analysis_options(yield_per_head):
+    """Les options d'analyse au rendement du plan, ou celles par défaut."""
+    return {} if yield_per_head is None else {"yield_per_head": yield_per_head}
+
+
+def template_product(template, yield_per_head=None):
+    """Le produit principal d'un gabarit, ou None. Miroir de `templateProduct`."""
+    return _primary_export(analyze_template(template, _analysis_options(yield_per_head)))
+
+
+def template_chain(template, yield_per_head=None):
+    """La chaîne d'un gabarit, ou None : un menu ne propose une colonie que pour
+    sa chaîne de production réelle. Miroir de `templateChain`.
+    """
+    analysis = analyze_template(template, _analysis_options(yield_per_head))
+    return _chain_for_analysis(template, analysis)
+
+
+def makes_per_hour(template, product_name, yield_per_head):
+    """Ce qu'une colonie produit de ce produit, par heure, au rendement du plan.
+
+    Existe pour dire avant l'ajout ce que le groupe apportera, et pour refuser
+    tout de suite un gabarit qui ne fait pas le produit de la ligne.
+    """
+    analysis = analyze_template(template, {"yield_per_head": yield_per_head})
+    return analysis["exports"].get(product_name, 0)
+
+
+def row_template_problem(template, stage, yield_per_head):
+    """Pourquoi cette colonie ne peut pas planifier cette ligne, ou None.
+
+    Existe pour la règle de JF : une ligne de la section P3 → P4 n'offre que des
+    colonies P3 → P4, jamais une P1 → P4 qui fait pourtant le même produit. La
+    bibliothèque est filtrée par cette règle, et un collage hors chaîne est
+    refusé avec la route qui l'accepterait. Miroir de `rowTemplateProblem`.
+    """
+    if makes_per_hour(template, stage.product_name, yield_per_head) <= _EPSILON:
+        return f"This colony makes no {stage.product_name}, so it cannot plan this row."
+    chain = template_chain(template, yield_per_head)
+    if chain is None:
+        return ("PI Nexus cannot tell which chain this colony runs: "
+                "it must make one top product.")
+    if chain == stage.chain_name:
+        return None
+    source, target = CHAINS[chain]["source_tier"], CHAINS[chain]["target_tier"]
+    return (f"This is a {chain} colony and this row is {stage.chain_name}. "
+            f"To use it, pick a How route that goes straight from {source} to {target}.")
+
+
+@dataclass(frozen=True)
+class _Placement:
+    """Ce qu'une étape sait de sa colonie générée, pour chacun de ses groupes."""
+    product_name: str
+    role: str
+    planet_types: tuple
+    live_chain: Optional[str]
+
+
+def _is_whole_count(value):
+    """Un nombre entier exact, comme `Number.isSafeInteger` du web."""
+    return (_is_number(value) and float(value).is_integer()
+            and abs(value) <= _MAX_SAFE_INTEGER)
+
+
+def _plan_group(group, placement, draft, remaining, extra_rest=False):
+    """Le groupe compté, ou son refus, isolé des autres groupes de la ligne.
+
+    Existe pour qu'un gabarit qui ne convient pas ne fasse pas tomber toute la
+    ligne. Miroir de `planGroup`.
+    """
+    source, planets = group.source, group.planets
+    if extra_rest:
+        count_problem = "Only one group can take the rest."
+    elif planets is not None and (not _is_whole_count(planets) or planets < 1):
+        count_problem = "Fixed planets must be a whole number of at least 1."
+    else:
+        count_problem = None
+    product_name = placement.product_name
+
+    def blank(kind, name, chain_name, role, planet_type, planet_types, template):
+        """Le groupe sans planète ni débit, avec le refus de son compte s'il y en a un."""
+        return PlanGroup(id=group.id, source=kind, name=name, chain_name=chain_name,
+                         role=role, planet_type=planet_type, planet_types=planet_types,
+                         template=template, per_planet_per_hour=0, supplied_per_hour=0,
+                         planets_exact=0, planets=0, fixed=planets is not None,
+                         imports_per_hour={}, surplus_per_hour={}, problem=count_problem)
+
+    if source.kind == "live":
+        live_chain, planet_types = placement.live_chain, placement.planet_types
+        planet_type = (source.planet_type if source.planet_type is not None
+                       else (planet_types[0] if planet_types else None))
+        live = blank("live", "Auto-generated colony", live_chain, placement.role,
+                     planet_type, planet_types, None)
+        if count_problem is not None:
+            return live
+        if live_chain is None:
+            return replace(live, problem=f"No chain makes {product_name} on this route.")
+        if planet_type is None:
+            return replace(live, problem=f"No planet type can hold a {live_chain} colony "
+                                         f"for {product_name}.")
+        if planet_type not in planet_types:
+            return replace(live, problem=f"A {live_chain} colony for {product_name} "
+                                         f"cannot use a {planet_type} planet.")
+        template, analysis, why = _built(builder_config_for(product_name, live_chain,
+                                                            planet_type, draft))
+        if template is None:
+            return replace(live, problem=why)
+        return _group_rates(replace(live, template=template), analysis, product_name,
+                            planets, remaining)
+
+    template = source.template or {}
+    analysis = analyze_template(template, {"yield_per_head": draft.yield_per_head})
+    extracts = _has_extraction(template)
+    planet_type = _PLANET_BY_ID.get(template.get("Pln"))
+    own = blank(source.origin or "pasted", source.name or "",
+                _chain_for_analysis(template, analysis),
+                "extraction" if extracts else "factory", planet_type,
+                () if planet_type is None else (planet_type,), source.template)
+    if count_problem is not None:
+        return own
+    if not extracts and any(NAME_TO_TIER.get(name) == "P0" for name in analysis["imports"]):
+        return replace(own, problem="This template imports P0 without an extractor. "
+                                    "The plan cannot supply P0.")
+    return _group_rates(own, analysis, product_name, planets, remaining)
+
+
+def _settle_groups(group_drafts, placement, draft, demand_per_hour):
+    """Compte les groupes d'une ligne : les fixes d'abord, puis celui qui prend
+    le reste. Rend (groupes, planets_exact, planets, imports, surplus, manque).
+
+    Miroir de `settleGroups`.
+    """
+    remaining = demand_per_hour
+    fixed_first = []
+    for group in group_drafts:
+        fixed = None if group.planets is None else _plan_group(group, placement, draft,
+                                                               remaining)
+        remaining = max(0, remaining - (fixed.supplied_per_hour if fixed is not None else 0))
+        fixed_first.append((group, fixed))
+    has_rest = False
+    groups = []
+    for group, fixed in fixed_first:
+        if fixed is not None:
+            groups.append(fixed)
+            continue
+        groups.append(_plan_group(group, placement, draft, remaining, has_rest))
+        has_rest = True
+
+    planets_exact = 0
+    planets = 0
+    imports, surplus = {}, {}
+    for group in groups:
+        planets_exact += group.planets_exact
+        planets += group.planets
+        _add_rates(imports, group.imports_per_hour)
+        _add_rates(surplus, group.surplus_per_hour)
+    shortfall = 0 if has_rest or remaining <= _EPSILON else remaining
+    return groups, planets_exact, planets, imports, surplus, shortfall
+
+
+def _plan_stage(product_name, tier, path, draft, demand_per_hour):
+    """Une étape du plan : ses groupes, ce qu'une planète fait, et combien il en faut.
+
+    Existe pour que chaque nombre de planètes vienne d'une colonie que Build
+    sait construire, ou d'un gabarit du joueur lu par la même analyse. Miroir
+    de `planStage`.
+    """
+    supplier_chain, note = _supplier_for(product_name, tier, path)
+    chain_name = supplier_chain or "P0 → P1 (Extraction)"
+    key = stage_key(chain_name, product_name)
+    planet_types = _planet_types_for(chain_name, product_name)
+    role = "extraction" if CHAINS[chain_name].get("extracts") else "factory"
+    placement = _Placement(product_name, role, planet_types, supplier_chain)
+    explicit = _explicit_groups_for(draft, product_name)
+    drafts = (explicit if explicit is not None
+              else (_implicit_group_for(draft, product_name, chain_name, planet_types),))
+    groups, planets_exact, planets, imports, surplus, shortfall = _settle_groups(
+        drafts, placement, draft, demand_per_hour)
+    first = groups[0] if groups else None
+    return PlanStage(
+        key=key, chain_name=chain_name, product_name=product_name, tier=tier, role=role,
+        planet_types=planet_types,
+        planet_type=first.planet_type if first is not None else None,
+        template=first.template if first is not None else None,
+        per_planet_per_hour=next((group.per_planet_per_hour for group in groups
+                                  if group.problem is None), 0),
+        demand_per_hour=demand_per_hour, planets_exact=planets_exact, planets=planets,
+        imports_per_hour=imports, surplus_per_hour=surplus, note=note,
+        problem=(first.problem if first is not None else None) if explicit is None else None,
+        groups=tuple(groups), shortfall_per_hour=shortfall)
+
+
+def _locale2(value):
+    """Un nombre écrit comme `toLocaleString("en-US", {maximumFractionDigits: 2})` :
+    séparateurs de milliers, deux décimales au plus, la moitié vers le haut.
+    """
+    text = f"{Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
+    return text.rstrip("0").rstrip(".")
 
 
 def build_plan(draft):
@@ -522,7 +923,7 @@ def build_plan(draft):
     fois, du P4 au P1 : une colonie n'importe que des niveaux plus bas, donc
     quand un niveau est atteint, tout ce qu'on lui demande est déjà connu. Les
     débits restent exacts (4,00 planètes comme dans le tableur) ; seules les
-    planètes à construire sont arrondies.
+    planètes à construire sont arrondies. Miroir de `buildPlan`.
     """
     route = route_for_draft(draft)
 
@@ -555,7 +956,16 @@ def build_plan(draft):
             stages.append(stage)
             if stage.problem is not None:
                 problems.append(f"{name} ({stage.chain_name}): {stage.problem}")
-                continue
+            else:
+                for index, group in enumerate(stage.groups, start=1):
+                    if group.problem is not None:
+                        problems.append(f"{name} (group {index}, {group.name}): "
+                                        f"{group.problem}")
+            if stage.shortfall_per_hour > 0:
+                # Arrondi comme le tableau l'affiche : un reste flottant ne doit
+                # pas se lire 15.999999.
+                problems.append(f"{name}: fixed groups are "
+                                f"{_locale2(stage.shortfall_per_hour)} units/h short.")
             for input_name, per_hour in stage.imports_per_hour.items():
                 input_tier = NAME_TO_TIER.get(input_name)
                 if input_tier is None or _rank(input_tier) >= _rank(tier):
@@ -567,16 +977,21 @@ def build_plan(draft):
     stages.sort(key=lambda stage: (-_rank(stage.tier),
                                    0 if stage.role == "factory" else 1,
                                    stage.product_name))
-    built = [stage for stage in stages if stage.problem is None]
-    extraction_planets = sum(stage.planets for stage in built if stage.role == "extraction")
-    factory_planets = sum(stage.planets for stage in built if stage.role == "factory")
-    total = extraction_planets + factory_planets
-
+    extraction_planets = 0
+    factory_planets = 0
     exports, imports = {}, {}
-    for stage in built:
-        exports[stage.product_name] = stage.demand_per_hour
-        for name, per_hour in stage.imports_per_hour.items():
-            imports[name] = imports.get(name, 0) + per_hour
+    for stage in stages:
+        supplied = 0
+        for group in stage.groups:
+            if group.role == "extraction":
+                extraction_planets += group.planets
+            else:
+                factory_planets += group.planets
+            supplied += group.supplied_per_hour
+        if supplied > 0:
+            exports[stage.product_name] = supplied
+        _add_rates(imports, stage.imports_per_hour)
+    total = extraction_planets + factory_planets
 
     return PlanResult(route=route, stages=tuple(stages), total_planets=total,
                       extraction_planets=extraction_planets,

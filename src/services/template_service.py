@@ -329,56 +329,69 @@ def _routed_storage(template, imports, exports, yield_per_head):
     route comme des heures en plus : trois entrepôts ajoutés faisaient passer
     une colonie de 65,8 h à 139,8 h sans rien changer en jeu.
 
-    Les structures qui alimentent ou reçoivent la même usine forment un seul
-    réservoir, puisque l'usine puise dans celle qui a du stock. Chaque flux est
-    réparti entre les réservoirs au prorata de ce que chaque usine mange ou
-    fabrique, et la colonie tient jusqu'au premier réservoir vide ou plein.
-    Dans un réservoir, le côté le plus chargé décide, jamais la somme :
+    Les deux côtés se regroupent séparément. Les stockages qui peuvent nourrir
+    la même usine forment un réservoir pour les entrées, parce que l'usine puise
+    dans celui qui a du stock ; ceux où la même usine décharge en forment un
+    pour les sorties. Chaque flux est réparti entre les réservoirs au prorata de
+    ce que chaque usine mange ou fabrique, et la colonie tient jusqu'au premier
+    réservoir à sec ou plein. Le côté le plus chargé décide, jamais la somme :
     l'occupation à l'instant τ vaut I·(t−τ) + E·τ, maximale à une borne.
+
+    Les sorties étaient fondues avec les entrées : quatre pads qui se partagent
+    les entrées comptaient comme 40 000 m³ de place pour le produit, alors que
+    chaque usine décharge sur le sien et que rien ne passe d'un pad à l'autre.
+    Neuf usines haute technologie réparties 3/2/2/2 lisaient 82,3 h pendant que
+    le pad aux trois usines était plein à 66,7 h. Ce calcul ne donne jamais plus
+    d'heures que l'ancien, et les mêmes quand le produit est réparti également.
+    Porté depuis l'outil web le 2026-11-30 (corrigé là le 2026-11-11).
 
     Un intrant qu'aucune route ne sort d'un stock n'a nulle part où être chargé :
     la colonie ne tient alors pas une minute. Miroir de `routedStorage` dans
     l'outil web.
+
+    Rend (buffer_m3, buffer_hours, idle_hubs, limit), où `limit` vaut « pads »
+    quand un stockage plein de produit arrête la colonie avant qu'une entrée
+    soit à sec, sinon « inputs ».
     """
     pins = template.get("P", [])
     capacity = [STORAGE_CAPACITY_M3.get(STRUCT_ID_TO_NAME.get(p.get("T")), 0)
                 for p in pins]
-    parent = {i: i for i, space in enumerate(capacity) if space > 0}
-
-    def find(index):
-        """Racine du réservoir d'un stockage (union-find sans compression).
-
-        Une colonie compte quelques dizaines de pins : la compression de chemin
-        ne gagnerait rien de mesurable et rendrait le code moins lisible.
-        """
-        root = index
-        while parent[root] != root:
-            root = parent[root]
-        return root
-
-    def union(left, right):
-        """Fond deux réservoirs ; la plus petite racine gagne, pour un résultat
-        déterministe.
-        """
-        left_root, right_root = find(left), find(right)
-        if left_root != right_root:
-            parent[max(left_root, right_root)] = min(left_root, right_root)
-
-    flows = []
+    stores = [i for i, space in enumerate(capacity) if space > 0]
+    used = set()
     unstored_input = False
 
-    def attribute(mapping, side):
-        """Répartit chaque flux d'un côté (« in » ou « out ») entre les
-        stockages qui le servent.
+    def first_to_give_out(mapping, side):
+        """L'heure où le premier réservoir d'un côté cède : à sec pour « in »,
+        plein pour « out ».
 
-        Pour chaque marchandise, on cherche les routes qui la relient à un
-        stockage, et chaque usine partenaire tire sur les stockages de ses
-        routes au prorata de ce qu'elle mange ou fabrique. Les stockages qui
-        servent la même usine sont fondus en un réservoir. Un intrant sans
-        aucune route depuis un stock lève `unstored_input` : la colonie ne
-        tiendra pas une minute.
+        Un seul code pour les deux côtés, parce que la seule différence est le
+        bout de la route où se trouve le stockage. Chaque côté a son propre
+        union-find : un pad qui nourrit une usine ne partage pas sa place avec
+        celui où une autre décharge.
         """
         nonlocal unstored_input
+        parent = {i: i for i in stores}
+
+        def find(index):
+            """Racine du réservoir d'un stockage (union-find sans compression).
+
+            Une colonie compte quelques dizaines de pins : la compression de
+            chemin ne gagnerait rien de mesurable.
+            """
+            root = index
+            while parent[root] != root:
+                root = parent[root]
+            return root
+
+        def union(left, right):
+            """Fond deux réservoirs ; la plus petite racine gagne, pour un
+            résultat déterministe.
+            """
+            left_root, right_root = find(left), find(right)
+            if left_root != right_root:
+                parent[max(left_root, right_root)] = min(left_root, right_root)
+
+        flows = []
         for commodity, quantity in mapping.items():
             hubs_by_partner = {}
             for route in template.get("R") or []:
@@ -404,34 +417,29 @@ def _routed_storage(template, imports, exports, yield_per_head):
                 for hub in hubs:
                     union(hubs[0], hub)
                 rate = _pin_rate(pins[partner], commodity, side, yield_per_head)
-                flows.append((hubs[0], quantity * rate / total * size, side))
+                flows.append((hubs[0], quantity * rate / total * size))
 
-    attribute(imports, "in")
-    attribute(exports, "out")
+        groups = {}
+        for hub, m3_h in flows:
+            group = groups.setdefault(find(hub), [0, 0])
+            group[1] += m3_h
+        for index in stores:
+            group = groups.get(find(index))
+            if group is not None:
+                group[0] += capacity[index]
+                used.add(index)
 
-    pools = {}
-    for hub, _m3_h, _side in flows:
-        pools.setdefault(find(hub), [0, 0, 0])
-    for index in parent:
-        pool = pools.get(find(index))
-        if pool is not None:
-            pool[0] += capacity[index]
-    for hub, m3_h, side in flows:
-        pool = pools[find(hub)]
-        if side == "in":
-            pool[1] += m3_h
-        else:
-            pool[2] += m3_h
+        hours = float("inf")
+        for space, m3_h in groups.values():
+            if m3_h > 0:
+                hours = min(hours, space / m3_h)
+        return hours
 
-    buffer_m3 = 0
-    buffer_hours = float("inf")
-    for space, inbound, outbound in pools.values():
-        buffer_m3 += space
-        throughput = max(inbound, outbound)
-        if throughput > 0:
-            buffer_hours = min(buffer_hours, space / throughput)
-    if unstored_input:
-        buffer_hours = 0.0
+    runs_dry = first_to_give_out(imports, "in")
+    fills_up = first_to_give_out(exports, "out")
+    # À égalité c'est « inputs » : une entrée à sec est la panne à laquelle le
+    # chargement du transporteur peut quelque chose.
+    limit = "pads" if not unstored_input and fills_up < runs_dry else "inputs"
 
     endpoints = set()
     for route in template.get("R") or []:
@@ -439,8 +447,33 @@ def _routed_storage(template, imports, exports, yield_per_head):
         if path:
             endpoints.add(path[0] - 1)
             endpoints.add(path[-1] - 1)
-    idle_hubs = sum(1 for index in parent if index not in endpoints)
-    return buffer_m3, buffer_hours, idle_hubs
+    buffer_m3 = sum(capacity[index] for index in stores if index in used)
+    buffer_hours = 0.0 if unstored_input else min(runs_dry, fills_up)
+    idle_hubs = sum(1 for index in stores if index not in endpoints)
+    return buffer_m3, buffer_hours, idle_hubs, limit
+
+
+class _Analysis(dict):
+    """Le dict d'`analyze_template`, avec ce qui arrête la colonie à côté.
+
+    Existe parce que la parité compare le jeu de clés exact de l'analyse à
+    celui de l'outil web : une valeur de plus ne peut pas y être une clé. Le
+    web la garde dans un WeakMap attaché à l'objet ; ici, un attribut sur une
+    sous-classe de dict, qui se compare et se sérialise comme un dict.
+    """
+
+    storage_limit: "str | None" = None
+
+
+def storage_limit(analysis):
+    """Ce qui met fin au trajet d'une colonie analysée : « inputs » (une entrée
+    à sec) ou « pads » (un stockage plein de produit). None pour un dict qui ne
+    vient pas d'`analyze_template`.
+
+    Miroir de `storageLimit` dans l'outil web. Comparer les deux débits totaux
+    dit « les entrées se vident » d'une colonie dont un pad déborde de produit.
+    """
+    return getattr(analysis, "storage_limit", None)
 
 
 def analyze_template(template, options=None):
@@ -515,7 +548,7 @@ def analyze_template(template, options=None):
 
     import_m3_h = _volume(imports)
     export_m3_h = _volume(exports)
-    buffer_m3, buffer_hours, idle_hubs = _routed_storage(
+    buffer_m3, buffer_hours, idle_hubs, limit = _routed_storage(
         template, imports, exports, opts.yield_per_head)
 
     p0_demand = sum(q for n, q in consumed.items() if get_tier(n) == "P0")
@@ -555,7 +588,7 @@ def analyze_template(template, options=None):
             warnings.append(f"Link {key[0]}–{key[1]} needs {m3_h:,.0f} m³/h — "
                             f"over the {LINK_CAPACITY_M3H:,} a level-0 link moves")
 
-    return {
+    analysis = _Analysis({
         "cpu_used": cpu, "cpu_max": budget["cpu"],
         "power_used": pw, "power_max": budget["power"],
         "structures": counts, "heads": heads_total,
@@ -566,7 +599,9 @@ def analyze_template(template, options=None):
         "buffer_m3": buffer_m3, "buffer_hours": buffer_hours,
         "link_peak_m3_h": link_peak, "link_capacity_m3_h": LINK_CAPACITY_M3H,
         "warnings": warnings,
-    }
+    })
+    analysis.storage_limit = limit
+    return analysis
 
 # Les structures qui fabriquent vraiment quelque chose. Launch pads, stockages et
 # extractor control units sont de l'infrastructure et restent hors de la ligne
@@ -1259,6 +1294,37 @@ def _try_budget(num_lps, num_aif, num_htif, num_links, cc_level, diameter_km,
           num_links * link_pw + extra_pw)
     return cpu <= cc["cpu"] and pw <= cc["power"], cpu, pw
 
+
+def _fits_command_center(pins, links, cc_level, diameter_km):
+    """Vrai si ces structures et ces liens tiennent dans le centre de commande,
+    chaque lien compté à sa vraie longueur.
+
+    Existe parce que `_try_budget`, et l'estimation propre à P0 → P2, comptent
+    chaque lien pour un espacement. C'est juste pour des bras, où chaque usine
+    est reliée à sa voisine, et faux dès qu'un générateur relie directement deux
+    structures éloignées : la colonie passait l'estimation et dépassait le budget
+    une fois posée, et EVE refuse de la construire. Un générateur qui pose de tels
+    liens mesure donc ici la disposition qu'il s'apprête à rendre.
+
+    Passe par `analyze_template` plutôt que de refaire l'addition : c'est le
+    chiffre que le bandeau affichera, donc une colonie acceptée ici ne peut pas
+    s'afficher en rouge. Sans routes, parce que le budget n'en dépend pas.
+    Miroir de `fitsCommandCenter` dans l'outil web (2026-11-11), porté le
+    2026-11-30.
+    """
+    analysis = analyze_template({
+        "CmdCtrLv": cc_level,
+        "Cmt": "",
+        "Diam": float(diameter_km),
+        "L": list(links),
+        "P": list(pins),
+        "Pln": 0,
+        "R": [],
+    })
+    return (analysis["cpu_used"] <= analysis["cpu_max"]
+            and analysis["power_used"] <= analysis["power_max"])
+
+
 def _calc_max_factories(cc_level, fixed_cpu, fixed_power, factory_cpu, factory_power,
                         diameter_km):
     """Calcule le nombre max d'usines pouvant tenir dans le budget restant du CC."""
@@ -1452,6 +1518,174 @@ def _gen_extraction_template(product_name, planet_type, cc_level, diameter, opti
                + (lps - 1 + ecus + sfs) * link_pw)
         return cpu, pw
 
+    def _place_colony():
+        """Les structures et les liens pour les compteurs actuels, sans les routes.
+
+        Existe à part pour que la colonie soit mesurée à la vraie longueur de ses
+        liens avant d'être retenue. Miroir de `placeColony` dans le
+        extraction-p1.ts de l'outil web.
+        """
+        pins = []
+        lp_pins = []
+        pins.append(_make_pin(CENTER_LAT, 0.0, lp_type))
+        lp_1b = 1
+        lp_pins.append(lp_1b)
+        for i in range(1, num_lp):
+            side = -1 if i % 2 == 1 else 1
+            pins.append(_make_pin(CENTER_LAT - sp, side * ((i + 1) // 2) * sp, lp_type))
+            lp_pins.append(len(pins))
+
+        sf_1b = None
+        sf_pins = []
+        if use_sf:
+            # Une rangée entière au-dessus du pad, et non 0,6 : à 0,6 le premier
+            # stockage se posait à 0,0072 rad du pad, sous les 0,012 que le jeu
+            # exige, et EVE refuse la colonie à l'import. Le décalage fractionnaire
+            # cherchait à éviter les usines de la rangée du hub — ce n'est plus son
+            # travail depuis que `_free_slot` écarte une usine de tout emplacement
+            # déjà pris.
+            for i in range(num_sf):
+                pins.append(_make_pin(CENTER_LAT + sp * (1 + i), 0.0, sf_type))
+                sf_pins.append(len(pins))
+            sf_1b = sf_pins[0]
+
+        hub_1b = sf_1b if use_sf else lp_1b
+        hub_lat = pins[hub_1b - 1]["La"]
+
+        # Ce qui est déjà posé. Les pads supplémentaires se rangent sur la rangée
+        # CENTER_LAT - sp, et la première rangée de repli des usines est exactement
+        # celle-là : sans cette mémoire, le second pad et la neuvième usine
+        # atterrissaient sur la même coordonnée, l'un sous l'autre. Rapporté depuis
+        # l'écran, sur une colonie à 10 usines et 2 pads.
+        taken = {(round(pin["La"], 6), round(pin["Lo"], 6)) for pin in pins}
+
+        def _free_slot(lat, lon, outward):
+            """La position demandée, ou la première libre en s'écartant du centre.
+
+            `outward` porte le signe du côté : on pousse vers l'extérieur de la
+            rangée, jamais vers le hub, pour ne pas traverser ce qui est déjà là.
+            """
+            while (round(lat, 6), round(lon, 6)) in taken:
+                lon += outward * sp
+            taken.add((round(lat, 6), round(lon, 6)))
+            return lat, lon
+
+        main_count = min(num_bif, 8)
+        bif_positions = []
+        for i in range(main_count):
+            side = -1 if i % 2 == 0 else 1
+            step = (i // 2) + 1
+            bif_positions.append(_free_slot(hub_lat, side * step * sp, side))
+
+        placed = main_count
+
+        if placed < num_bif:
+            sub_below = min(num_bif - placed, 2)
+            for k in range(sub_below):
+                side = -1 if k % 2 == 0 else 1
+                bif_positions.append(_free_slot(hub_lat - sp, side * sp, side))
+            placed += sub_below
+
+        if placed < num_bif:
+            sub_above = min(num_bif - placed, 2)
+            for k in range(sub_above):
+                side = -1 if k % 2 == 0 else 1
+                bif_positions.append(_free_slot(hub_lat + sp * 1.17,
+                                                side * 2 * sp, side))
+            placed += sub_above
+
+        row = 2
+        while placed < num_bif:
+            batch = min(num_bif - placed, 2)
+            for k in range(batch):
+                side = -1 if k % 2 == 0 else 1
+                bif_positions.append(_free_slot(hub_lat - sp * row, side * sp, side))
+            placed += batch
+            row += 1
+
+        first_bif_1b = len(pins) + 1
+        for lat, lon in bif_positions:
+            pins.append(_make_pin(lat, lon, bif_type, schematic_id=p1_tid))
+
+        ecu_lat = CENTER_LAT + sp * 5
+        ecu_pins = []
+        for i in range(num_ecu):
+            lon = 0.0 if num_ecu == 1 else (-1 if i % 2 == 0 else 1) * ((i // 2) + 1) * 2 * sp
+            pins.append(_make_pin(ecu_lat, lon, ecu_type, schematic_id=p0_tid, heads=num_heads))
+            ecu_pins.append(len(pins))
+        ecu_1b = ecu_pins[0]
+
+        parent = {}
+        left_chain  = [first_bif_1b + i for i in range(main_count) if i % 2 == 0]
+        right_chain = [first_bif_1b + i for i in range(main_count) if i % 2 == 1]
+
+        for idx, pin in enumerate(left_chain):
+            parent[pin] = left_chain[idx - 1] if idx > 0 else hub_1b
+        for idx, pin in enumerate(right_chain):
+            parent[pin] = right_chain[idx - 1] if idx > 0 else hub_1b
+
+        bif_idx = 8
+        if num_bif > 8:
+            sub_cnt = min(num_bif - 8, 2)
+            for k in range(sub_cnt):
+                pin = first_bif_1b + bif_idx
+                parent[pin] = (left_chain[0] if k % 2 == 0 and left_chain else (right_chain[0] if right_chain else hub_1b))
+                bif_idx += 1
+
+        if num_bif > 10:
+            sub_cnt = min(num_bif - 10, 2)
+            for k in range(sub_cnt):
+                pin = first_bif_1b + bif_idx
+                base_below = first_bif_1b + 8 + (k % 2)
+                parent[pin] = base_below if base_below <= len(pins) else hub_1b
+                bif_idx += 1
+
+        while bif_idx < num_bif:
+            pin = first_bif_1b + bif_idx
+            if bif_idx % 2 == 0 and left_chain:
+                parent[pin] = left_chain[-1]
+            elif right_chain:
+                parent[pin] = right_chain[-1]
+            else:
+                parent[pin] = hub_1b
+            bif_idx += 1
+
+        links = []
+        for i in range(num_bif):
+            pin = first_bif_1b + i
+            links.append({"D": parent.get(pin, hub_1b), "Lv": 0, "S": pin})
+        for extra_lp in lp_pins[1:]:
+            links.append({"D": lp_1b, "Lv": 0, "S": extra_lp})
+        if use_sf:
+            # Chaînés, pour que chaque lien de stockage ne fasse qu'un espacement — le
+            # budget ci-dessus facture un espacement par stockage, et une étoile qui
+            # reviendrait au pad tirerait un long lien droit à travers les stockages
+            # situés en dessous.
+            for i, sf_pin in enumerate(sf_pins):
+                links.append({"D": lp_1b if i == 0 else sf_pins[i - 1],
+                              "Lv": 0, "S": sf_pin})
+            for ecu_pin in ecu_pins:
+                links.append({"D": sf_1b, "Lv": 0, "S": ecu_pin})
+        else:
+            for ecu_pin in ecu_pins:
+                links.append({"D": lp_1b, "Lv": 0, "S": ecu_pin})
+        return pins, links, lp_pins, lp_1b, sf_1b, first_bif_1b, ecu_pins
+
+    # `_fixed` et `_calc_max_factories` comptent chaque lien pour un espacement.
+    # Un extracteur est cinq rangées plus loin, un launchpad en plus est en
+    # diagonale, et les usines au-delà de la huitième se raccordent de biais : la
+    # colonie passait l'estimation et dépassait le budget une fois posée. Sans
+    # rien de saisi aucune ne dépassait, mais trois extracteurs saisis à CC4
+    # dépassaient de 12 MW dès 3 500 km de rayon, et de 920 MW sur une géante de
+    # 60 000 km à CC5 (web, 2026-11-11).
+    #
+    # La disposition est donc mesurée à la vraie longueur de ses liens, ici
+    # même : d'abord moins d'usines, puis, quand même une seule ne tient pas, ce
+    # que la boucle retirait déjà, dans le même ordre. L'estimation reste
+    # devant, donc une colonie qui tenait vraiment sort identique. Porté du web
+    # le 2026-11-30.
+    requested_bif = num_bif
+    laid = None
     while True:
         fixed_cpu, fixed_pw = _fixed(num_lp, num_ecu, num_sf)
         room = _calc_max_factories(cc_level, fixed_cpu, fixed_pw,
@@ -1459,8 +1693,15 @@ def _gen_extraction_template(product_name, planet_type, cc_level, diameter, opti
                                    STRUCTURES["Basic Industry Facility"]["power"],
                                    diameter)
         if room >= 1:
-            num_bif = min(num_bif, room)
-            break
+            count = min(requested_bif, room)
+            while count >= 1 and laid is None:
+                num_bif = count
+                candidate = _place_colony()
+                if _fits_command_center(candidate[0], candidate[1], cc_level, diameter):
+                    laid = candidate
+                count -= 1
+            if laid is not None:
+                break
         # On sacrifie la structure la moins essentielle et on réessaie.
         if num_sf > 0:
             num_sf -= 1
@@ -1479,150 +1720,7 @@ def _gen_extraction_template(product_name, planet_type, cc_level, diameter, opti
         use_sf = num_sf > 0
         sf_type = STRUCTURE_IDS["Storage Facility"][planet_type] if use_sf else None
 
-    pins = []
-    lp_pins = []
-    pins.append(_make_pin(CENTER_LAT, 0.0, lp_type))
-    lp_1b = 1
-    lp_pins.append(lp_1b)
-    for i in range(1, num_lp):
-        side = -1 if i % 2 == 1 else 1
-        pins.append(_make_pin(CENTER_LAT - sp, side * ((i + 1) // 2) * sp, lp_type))
-        lp_pins.append(len(pins))
-
-    sf_1b = None
-    sf_pins = []
-    if use_sf:
-        # Une rangée entière au-dessus du pad, et non 0,6 : à 0,6 le premier
-        # stockage se posait à 0,0072 rad du pad, sous les 0,012 que le jeu
-        # exige, et EVE refuse la colonie à l'import. Le décalage fractionnaire
-        # cherchait à éviter les usines de la rangée du hub — ce n'est plus son
-        # travail depuis que `_free_slot` écarte une usine de tout emplacement
-        # déjà pris.
-        for i in range(num_sf):
-            pins.append(_make_pin(CENTER_LAT + sp * (1 + i), 0.0, sf_type))
-            sf_pins.append(len(pins))
-        sf_1b = sf_pins[0]
-
-    hub_1b = sf_1b if use_sf else lp_1b
-    hub_lat = pins[hub_1b - 1]["La"]
-
-    # Ce qui est déjà posé. Les pads supplémentaires se rangent sur la rangée
-    # CENTER_LAT - sp, et la première rangée de repli des usines est exactement
-    # celle-là : sans cette mémoire, le second pad et la neuvième usine
-    # atterrissaient sur la même coordonnée, l'un sous l'autre. Rapporté depuis
-    # l'écran, sur une colonie à 10 usines et 2 pads.
-    taken = {(round(pin["La"], 6), round(pin["Lo"], 6)) for pin in pins}
-
-    def _free_slot(lat, lon, outward):
-        """La position demandée, ou la première libre en s'écartant du centre.
-
-        `outward` porte le signe du côté : on pousse vers l'extérieur de la
-        rangée, jamais vers le hub, pour ne pas traverser ce qui est déjà là.
-        """
-        while (round(lat, 6), round(lon, 6)) in taken:
-            lon += outward * sp
-        taken.add((round(lat, 6), round(lon, 6)))
-        return lat, lon
-
-    main_count = min(num_bif, 8)
-    bif_positions = []
-    for i in range(main_count):
-        side = -1 if i % 2 == 0 else 1
-        step = (i // 2) + 1
-        bif_positions.append(_free_slot(hub_lat, side * step * sp, side))
-
-    placed = main_count
-
-    if placed < num_bif:
-        sub_below = min(num_bif - placed, 2)
-        for k in range(sub_below):
-            side = -1 if k % 2 == 0 else 1
-            bif_positions.append(_free_slot(hub_lat - sp, side * sp, side))
-        placed += sub_below
-
-    if placed < num_bif:
-        sub_above = min(num_bif - placed, 2)
-        for k in range(sub_above):
-            side = -1 if k % 2 == 0 else 1
-            bif_positions.append(_free_slot(hub_lat + sp * 1.17,
-                                            side * 2 * sp, side))
-        placed += sub_above
-
-    row = 2
-    while placed < num_bif:
-        batch = min(num_bif - placed, 2)
-        for k in range(batch):
-            side = -1 if k % 2 == 0 else 1
-            bif_positions.append(_free_slot(hub_lat - sp * row, side * sp, side))
-        placed += batch
-        row += 1
-
-    first_bif_1b = len(pins) + 1
-    for lat, lon in bif_positions:
-        pins.append(_make_pin(lat, lon, bif_type, schematic_id=p1_tid))
-
-    ecu_lat = CENTER_LAT + sp * 5
-    ecu_pins = []
-    for i in range(num_ecu):
-        lon = 0.0 if num_ecu == 1 else (-1 if i % 2 == 0 else 1) * ((i // 2) + 1) * 2 * sp
-        pins.append(_make_pin(ecu_lat, lon, ecu_type, schematic_id=p0_tid, heads=num_heads))
-        ecu_pins.append(len(pins))
-    ecu_1b = ecu_pins[0]
-
-    parent = {}
-    left_chain  = [first_bif_1b + i for i in range(main_count) if i % 2 == 0]
-    right_chain = [first_bif_1b + i for i in range(main_count) if i % 2 == 1]
-
-    for idx, pin in enumerate(left_chain):
-        parent[pin] = left_chain[idx - 1] if idx > 0 else hub_1b
-    for idx, pin in enumerate(right_chain):
-        parent[pin] = right_chain[idx - 1] if idx > 0 else hub_1b
-
-    bif_idx = 8
-    if num_bif > 8:
-        sub_cnt = min(num_bif - 8, 2)
-        for k in range(sub_cnt):
-            pin = first_bif_1b + bif_idx
-            parent[pin] = (left_chain[0] if k % 2 == 0 and left_chain else (right_chain[0] if right_chain else hub_1b))
-            bif_idx += 1
-
-    if num_bif > 10:
-        sub_cnt = min(num_bif - 10, 2)
-        for k in range(sub_cnt):
-            pin = first_bif_1b + bif_idx
-            base_below = first_bif_1b + 8 + (k % 2)
-            parent[pin] = base_below if base_below <= len(pins) else hub_1b
-            bif_idx += 1
-
-    while bif_idx < num_bif:
-        pin = first_bif_1b + bif_idx
-        if bif_idx % 2 == 0 and left_chain:
-            parent[pin] = left_chain[-1]
-        elif right_chain:
-            parent[pin] = right_chain[-1]
-        else:
-            parent[pin] = hub_1b
-        bif_idx += 1
-
-    links = []
-    for i in range(num_bif):
-        pin = first_bif_1b + i
-        links.append({"D": parent.get(pin, hub_1b), "Lv": 0, "S": pin})
-    for extra_lp in lp_pins[1:]:
-        links.append({"D": lp_1b, "Lv": 0, "S": extra_lp})
-    if use_sf:
-        # Chaînés, pour que chaque lien de stockage ne fasse qu'un espacement — le
-        # budget ci-dessus facture un espacement par stockage, et une étoile qui
-        # reviendrait au pad tirerait un long lien droit à travers les stockages
-        # situés en dessous.
-        for i, sf_pin in enumerate(sf_pins):
-            links.append({"D": lp_1b if i == 0 else sf_pins[i - 1],
-                          "Lv": 0, "S": sf_pin})
-        for ecu_pin in ecu_pins:
-            links.append({"D": sf_1b, "Lv": 0, "S": ecu_pin})
-    else:
-        for ecu_pin in ecu_pins:
-            links.append({"D": lp_1b, "Lv": 0, "S": ecu_pin})
+    pins, links, lp_pins, lp_1b, sf_1b, first_bif_1b, ecu_pins = laid
 
     num_pins = len(pins)
     routes = []
@@ -1745,7 +1843,148 @@ def _gen_p0_to_p2_template(product_name, planet_type, cc_level, diameter, option
         # sont de l'énergie pure perdue sur une planète aussi serrée.
         ceiling = factories_supported(MAX_EXTRACTOR_HEADS * opts.yield_per_head, p0_per_bif)
         ceiling = _clamp(opts.factories, 1, _MAX_P2_FACTORIES, default=ceiling)
-        best = None
+        def _pads_for(n_aif, heads):
+            """Les launchpads que le tampon demande pour cette largeur, et ceux
+            qui seront posés.
+
+            Les deux ne diffèrent que si un nombre a été saisi à la main, et c'est
+            ce qui dit si la colonie peut dépasser son budget par choix plutôt que
+            par erreur. Les pads doivent retenir le P2 qui sort, les lignes de P1
+            importées pour ce que cette planète ne sait pas miner, et le surplus
+            brut que les usines n'absorbent pas. Miroir de `launchPadsFor` dans le
+            extraction-p2.ts de l'outil web.
+            """
+            flow_m3_h = hourly_rate(recipe["output"], "Advanced Industry Facility") * n_aif \
+                * COMMODITY_SIZE.get(get_tier(product_name), 0)
+            for p1_name, p1_qty in imported:
+                flow_m3_h += (hourly_rate(p1_qty, "Advanced Industry Facility") * n_aif
+                              * COMMODITY_SIZE.get(get_tier(p1_name), 0))
+            surplus = max(0, len(local) * heads * opts.yield_per_head
+                          - n_aif * len(local) * p0_per_bif)
+            flow_m3_h += surplus * COMMODITY_SIZE["P0"]
+            needed = _clamp(None, 1, MAX_LAUNCH_PADS,
+                            default=pads_for_buffer(flow_m3_h, opts.collection_hours))
+            return needed, _clamp(opts.launch_pads, 1, MAX_LAUNCH_PADS, default=needed)
+
+        def _build(num_aif, num_heads):
+            """La colonie entière pour cette largeur et ce nombre de têtes.
+
+            Existe à part de la recherche pour qu'elle mesure une disposition à la
+            longueur réelle de ses liens avant de la rendre. Miroir de `build`
+            dans le extraction-p2.ts de l'outil web.
+            """
+            bif_per_p1 = num_aif
+            num_lp = _pads_for(num_aif, num_heads)[1]
+
+            # ── Pins ─────────────────────────────────────────────────────
+            # Le hub Launch Pad au milieu, les AIFs en dessous, une rangée de BIFs par
+            # P1 local au-dessus, les extracteurs tout au bord.
+            pins = []
+            pins.append(_make_pin(CENTER_LAT, 0.0, lp_type))
+            lp_1b = 1
+            lp_pins = [lp_1b]
+            for i in range(1, num_lp):
+                side = -1 if i % 2 == 1 else 1
+                pins.append(_make_pin(CENTER_LAT - 2 * sp, side * ((i + 1) // 2) * sp, lp_type))
+                lp_pins.append(len(pins))
+
+            aif_pins = []
+            for i in range(num_aif):
+                side = -1 if i % 2 == 0 else 1
+                step = (i // 2) + 1
+                pins.append(_make_pin(CENTER_LAT - sp, side * step * sp, aif_type,
+                                      schematic_id=NAME_TO_ID[product_name]))
+                aif_pins.append(len(pins))
+
+            bif_pins = {}      # nom p1 -> [pin, ...]
+            for row, (p1_name, _, _) in enumerate(local):
+                row_lat = CENTER_LAT + sp * (row + 1)
+                chain = []
+                for i in range(bif_per_p1):
+                    side = -1 if i % 2 == 0 else 1
+                    step = (i // 2) + 1
+                    pins.append(_make_pin(row_lat, side * step * sp, bif_type,
+                                          schematic_id=NAME_TO_ID[p1_name]))
+                    chain.append(len(pins))
+                bif_pins[p1_name] = chain
+
+            ecu_pins = {}      # nom p0 -> pin
+            ecu_lat = CENTER_LAT + sp * (len(local) + 3)
+            for i, (_, _, p0_name) in enumerate(local):
+                lon = 0.0 if len(local) == 1 else (-2 * sp if i == 0 else 2 * sp)
+                pins.append(_make_pin(ecu_lat, lon, ecu_type,
+                                      schematic_id=NAME_TO_ID[p0_name], heads=num_heads))
+                ecu_pins[p0_name] = len(pins)
+
+            # ── Liens : tout est accroché au Launch Pad ───────────────────
+            # Le LP est à la fois le tampon P0/P1 et le pad d'export, donc chaque route
+            # ci-dessous tient en un seul saut et la topologie reste trivialement valide.
+            links = []
+            for extra_lp in lp_pins[1:]:
+                links.append({"D": lp_1b, "Lv": 0, "S": extra_lp})
+            for pin in aif_pins:
+                links.append({"D": lp_1b, "Lv": 0, "S": pin})
+            for chain in bif_pins.values():
+                for pin in chain:
+                    links.append({"D": lp_1b, "Lv": 0, "S": pin})
+            for pin in ecu_pins.values():
+                links.append({"D": lp_1b, "Lv": 0, "S": pin})
+
+            num_pins = len(pins)
+            routes = []
+
+            # Extracteurs → LP, puis LP → BIFs (P0), BIFs → LP (P1)
+            for p1_name, _, p0_name in local:
+                p0_tid = NAME_TO_ID[p0_name]
+                p0_recipe_qty = RECIPES_P0_P1[p1_name]["input"][0][1]
+                ecu_pin = ecu_pins[p0_name]
+                routes.append({"P": [ecu_pin, lp_1b],
+                               "Q": max(int(num_heads * opts.yield_per_head), 1), "T": p0_tid})
+                for bif_pin in bif_pins[p1_name]:
+                    path = _bfs_path(links, lp_1b, bif_pin, num_pins)
+                    if path:
+                        routes.append({"P": path, "Q": p0_recipe_qty, "T": p0_tid})
+                    path = _bfs_path(links, bif_pin, lp_1b, num_pins)
+                    if path:
+                        routes.append({"P": path, "Q": RECIPES_P0_P1[p1_name]["output"],
+                                       "T": NAME_TO_ID[p1_name]})
+
+            # LP → AIFs pour chaque P1 (produit sur place ou importé), AIFs → LP (P2),
+            # la production répartie sur les pads pour que le tampon serve.
+            for idx, aif_pin in enumerate(aif_pins):
+                path = _bfs_path(links, lp_1b, aif_pin, num_pins)
+                if path:
+                    for p1_name, p1_qty in recipe["input"]:
+                        routes.append({"P": list(path), "Q": p1_qty, "T": NAME_TO_ID[p1_name]})
+                dest_lp = lp_pins[idx % len(lp_pins)]
+                path = _bfs_path(links, aif_pin, dest_lp, num_pins)
+                if path:
+                    routes.append({"P": path, "Q": recipe["output"],
+                                   "T": NAME_TO_ID[product_name]})
+
+            return {
+                "CmdCtrLv": cc_level,
+                "Cmt": f"P0→P2 {product_name}",
+                "Diam": float(diameter),
+                "L": links, "P": pins, "Pln": PLANET_TYPES[planet_type], "R": routes,
+            }
+
+        # On part de la chaîne la plus large que les extracteurs pourraient nourrir
+        # et on redescend ; pour chaque largeur, on ne fait pas tourner les
+        # extracteurs plus fort que cette largeur ne l'exige.
+        #
+        # `_cost` compte chaque lien pour un espacement, et tout ici est relié en
+        # étoile au launchpad : les extracteurs sont cinq rangées plus loin, à 5,4
+        # espacements. Sur une grosse planète ces liens coûtent plusieurs fois
+        # l'estimation : 3 255 des 54 635 colonies P0 → P2 (CC1 à CC5, de 1 000 à
+        # 60 000 km de rayon) dépassaient leur centre de commande sans rien de
+        # saisi, de 440 MW pour Coolant sur une géante gazeuse de 60 000 km à CC5
+        # (web, 2026-11-11). La colonie est donc aussi mesurée à la longueur réelle
+        # de ses liens, et une plus petite est essayée quand elle dépasse.
+        # L'estimation reste devant : une colonie qui tenait vraiment sort
+        # identique. Des launchpads saisis au-delà de ce que le tampon demande
+        # gardent leur règle : un compte saisi est exact et peut dépasser. Porté du
+        # web le 2026-11-30.
         for n_aif in range(min(ceiling, _MAX_P2_FACTORIES), 0, -1):
             heads_needed = math.ceil(n_aif * p0_per_bif / max(1, opts.yield_per_head))
             heads_needed = _clamp(opts.heads, 1, MAX_EXTRACTOR_HEADS,
@@ -1753,120 +1992,14 @@ def _gen_p0_to_p2_template(product_name, planet_type, cc_level, diameter, option
             if heads_needed > MAX_EXTRACTOR_HEADS:
                 continue
             cpu, pw = _cost(n_aif, heads_needed)
-            if cpu <= cc["cpu"] and pw <= cc["power"]:
-                best = (n_aif, heads_needed)
-                break
-        if best is None:
-            return None
-        num_aif, num_heads = best
-        bif_per_p1 = num_aif
-
-        # Les pads doivent retenir le P2 qui sort, les lignes de P1 importées pour
-        # ce que cette planète ne sait pas miner, et le surplus brut que les usines
-        # n'absorbent pas.
-        flow_m3_h = hourly_rate(recipe["output"], "Advanced Industry Facility") * num_aif \
-            * COMMODITY_SIZE.get(get_tier(product_name), 0)
-        for p1_name, p1_qty in imported:
-            flow_m3_h += (hourly_rate(p1_qty, "Advanced Industry Facility") * num_aif
-                          * COMMODITY_SIZE.get(get_tier(p1_name), 0))
-        surplus = max(0, len(local) * num_heads * opts.yield_per_head
-                      - bif_per_p1 * len(local) * p0_per_bif)
-        flow_m3_h += surplus * COMMODITY_SIZE["P0"]
-        num_lp = _clamp(opts.launch_pads, 1, MAX_LAUNCH_PADS,
-                        default=pads_for_buffer(flow_m3_h, opts.collection_hours))
-
-        # ── Pins ─────────────────────────────────────────────────────
-        # Le hub Launch Pad au milieu, les AIFs en dessous, une rangée de BIFs par
-        # P1 local au-dessus, les extracteurs tout au bord.
-        pins = []
-        pins.append(_make_pin(CENTER_LAT, 0.0, lp_type))
-        lp_1b = 1
-        lp_pins = [lp_1b]
-        for i in range(1, num_lp):
-            side = -1 if i % 2 == 1 else 1
-            pins.append(_make_pin(CENTER_LAT - 2 * sp, side * ((i + 1) // 2) * sp, lp_type))
-            lp_pins.append(len(pins))
-
-        aif_pins = []
-        for i in range(num_aif):
-            side = -1 if i % 2 == 0 else 1
-            step = (i // 2) + 1
-            pins.append(_make_pin(CENTER_LAT - sp, side * step * sp, aif_type,
-                                  schematic_id=NAME_TO_ID[product_name]))
-            aif_pins.append(len(pins))
-
-        bif_pins = {}      # nom p1 -> [pin, ...]
-        for row, (p1_name, _, _) in enumerate(local):
-            row_lat = CENTER_LAT + sp * (row + 1)
-            chain = []
-            for i in range(bif_per_p1):
-                side = -1 if i % 2 == 0 else 1
-                step = (i // 2) + 1
-                pins.append(_make_pin(row_lat, side * step * sp, bif_type,
-                                      schematic_id=NAME_TO_ID[p1_name]))
-                chain.append(len(pins))
-            bif_pins[p1_name] = chain
-
-        ecu_pins = {}      # nom p0 -> pin
-        ecu_lat = CENTER_LAT + sp * (len(local) + 3)
-        for i, (_, _, p0_name) in enumerate(local):
-            lon = 0.0 if len(local) == 1 else (-2 * sp if i == 0 else 2 * sp)
-            pins.append(_make_pin(ecu_lat, lon, ecu_type,
-                                  schematic_id=NAME_TO_ID[p0_name], heads=num_heads))
-            ecu_pins[p0_name] = len(pins)
-
-        # ── Liens : tout est accroché au Launch Pad ───────────────────
-        # Le LP est à la fois le tampon P0/P1 et le pad d'export, donc chaque route
-        # ci-dessous tient en un seul saut et la topologie reste trivialement valide.
-        links = []
-        for extra_lp in lp_pins[1:]:
-            links.append({"D": lp_1b, "Lv": 0, "S": extra_lp})
-        for pin in aif_pins:
-            links.append({"D": lp_1b, "Lv": 0, "S": pin})
-        for chain in bif_pins.values():
-            for pin in chain:
-                links.append({"D": lp_1b, "Lv": 0, "S": pin})
-        for pin in ecu_pins.values():
-            links.append({"D": lp_1b, "Lv": 0, "S": pin})
-
-        num_pins = len(pins)
-        routes = []
-
-        # Extracteurs → LP, puis LP → BIFs (P0), BIFs → LP (P1)
-        for p1_name, _, p0_name in local:
-            p0_tid = NAME_TO_ID[p0_name]
-            p0_recipe_qty = RECIPES_P0_P1[p1_name]["input"][0][1]
-            ecu_pin = ecu_pins[p0_name]
-            routes.append({"P": [ecu_pin, lp_1b],
-                           "Q": max(int(num_heads * opts.yield_per_head), 1), "T": p0_tid})
-            for bif_pin in bif_pins[p1_name]:
-                path = _bfs_path(links, lp_1b, bif_pin, num_pins)
-                if path:
-                    routes.append({"P": path, "Q": p0_recipe_qty, "T": p0_tid})
-                path = _bfs_path(links, bif_pin, lp_1b, num_pins)
-                if path:
-                    routes.append({"P": path, "Q": RECIPES_P0_P1[p1_name]["output"],
-                                   "T": NAME_TO_ID[p1_name]})
-
-        # LP → AIFs pour chaque P1 (produit sur place ou importé), AIFs → LP (P2),
-        # la production répartie sur les pads pour que le tampon serve.
-        for idx, aif_pin in enumerate(aif_pins):
-            path = _bfs_path(links, lp_1b, aif_pin, num_pins)
-            if path:
-                for p1_name, p1_qty in recipe["input"]:
-                    routes.append({"P": list(path), "Q": p1_qty, "T": NAME_TO_ID[p1_name]})
-            dest_lp = lp_pins[idx % len(lp_pins)]
-            path = _bfs_path(links, aif_pin, dest_lp, num_pins)
-            if path:
-                routes.append({"P": path, "Q": recipe["output"],
-                               "T": NAME_TO_ID[product_name]})
-
-        return {
-            "CmdCtrLv": cc_level,
-            "Cmt": f"P0→P2 {product_name}",
-            "Diam": float(diameter),
-            "L": links, "P": pins, "Pln": PLANET_TYPES[planet_type], "R": routes,
-        }
+            if cpu > cc["cpu"] or pw > cc["power"]:
+                continue
+            template = _build(n_aif, heads_needed)
+            needed, built = _pads_for(n_aif, heads_needed)
+            if built > needed or _fits_command_center(
+                    template["P"], template["L"], cc_level, diameter):
+                return template
+        return None
     except Exception as e:
         _debug(f"_gen_p0_to_p2_template - Error generating {product_name}: {e}")
         traceback.print_exc()
@@ -1965,45 +2098,73 @@ def _gen_single_stage_template(product_name, planet_type, cc_level, diameter,
         if num_factories < 1:
             return None
 
-        # Répartition des usines sur le nombre de LPs retenu
-        per_lp = [0] * num_lps
-        for i in range(num_factories):
-            per_lp[i % num_lps] += 1
+        def _place_colony(count):
+            """Les structures et les liens pour `count` usines, sans les routes.
 
-        lp_lats = [CENTER_LAT, CENTER_LAT + sp, CENTER_LAT - sp,
-                   CENTER_LAT + 2 * sp][:num_lps]
+            Existe à part pour que la colonie soit mesurée à la vraie longueur de
+            ses liens avant d'être rendue. Miroir de `placeColony` dans le
+            single-stage.ts de l'outil web.
+            """
+            # Répartition des usines sur le nombre de LPs retenu
+            per_lp = [0] * num_lps
+            for i in range(count):
+                per_lp[i % num_lps] += 1
 
-        pins = []
-        lp_arms = []
+            lp_lats = [CENTER_LAT, CENTER_LAT + sp, CENTER_LAT - sp,
+                       CENTER_LAT + 2 * sp][:num_lps]
 
-        # On pose d'abord les pins des usines (standard Razkin)
-        for lp_idx in range(num_lps):
-            row_lat = lp_lats[lp_idx]
-            positions, arms_local = _place_factory_row(row_lat, 0.0, per_lp[lp_idx],
-                                                       sp, arm_len)
-            pin_base = len(pins) + 1
-            for lat, lon in positions:
-                pins.append(_make_pin(lat, lon, facility_type_id, schematic_id=NAME_TO_ID[product_name]))
-            lp_arms.append([[pin_base + a for a in arm] for arm in arms_local])
+            pins = []
+            lp_arms = []
 
-        # Les pins des Launch Pads viennent en dernier
-        lp_pin_1b = []
-        for lp_idx in range(num_lps):
-            pins.append(_make_pin(lp_lats[lp_idx], 0.0, lp_type))
-            lp_pin_1b.append(len(pins))
+            # On pose d'abord les pins des usines (standard Razkin)
+            for lp_idx in range(num_lps):
+                row_lat = lp_lats[lp_idx]
+                positions, arms_local = _place_factory_row(row_lat, 0.0, per_lp[lp_idx],
+                                                           sp, arm_len)
+                pin_base = len(pins) + 1
+                for lat, lon in positions:
+                    pins.append(_make_pin(lat, lon, facility_type_id, schematic_id=NAME_TO_ID[product_name]))
+                lp_arms.append([[pin_base + a for a in arm] for arm in arms_local])
 
-        # Construction de la topologie de liens (dorsale + bras de 4)
-        links = []
-        for i in range(1, num_lps):
-            links.append({"D": lp_pin_1b[0], "Lv": 0, "S": lp_pin_1b[i]})
+            # Les pins des Launch Pads viennent en dernier
+            lp_pin_1b = []
+            for lp_idx in range(num_lps):
+                pins.append(_make_pin(lp_lats[lp_idx], 0.0, lp_type))
+                lp_pin_1b.append(len(pins))
 
-        for lp_idx in range(num_lps):
-            lp_1b = lp_pin_1b[lp_idx]
-            for arm in lp_arms[lp_idx]:
-                if not arm: continue
-                links.append({"D": lp_1b, "Lv": 0, "S": arm[0]})
-                for k in range(1, len(arm)):
-                    links.append({"D": arm[k - 1], "Lv": 0, "S": arm[k]})
+            # Construction de la topologie de liens (dorsale + bras de 4)
+            links = []
+            for i in range(1, num_lps):
+                links.append({"D": lp_pin_1b[0], "Lv": 0, "S": lp_pin_1b[i]})
+
+            for lp_idx in range(num_lps):
+                lp_1b = lp_pin_1b[lp_idx]
+                for arm in lp_arms[lp_idx]:
+                    if not arm: continue
+                    links.append({"D": lp_1b, "Lv": 0, "S": arm[0]})
+                    for k in range(1, len(arm)):
+                        links.append({"D": arm[k - 1], "Lv": 0, "S": arm[k]})
+            return pins, links, lp_pin_1b, lp_arms
+
+        # `_max_factories` compte chaque lien pour un espacement. C'est vrai de
+        # tous sauf un : le quatrième launchpad est à deux espacements du premier,
+        # auquel il est relié directement. Avec « Launch pads = 4 » saisi et les
+        # usines laissées au générateur, la colonie remplie jusqu'au budget le
+        # dépassait donc de ce demi-lien : sur une planète de 11 500 km à CC5, de
+        # 2 tf, et jusqu'à 131 tf sur les plus grosses (web, 2026-11-11).
+        #
+        # Les usines que le générateur a comptées lui-même cèdent une à une tant
+        # que la colonie dépasse vraiment. Un nombre d'usines saisi reste exact et
+        # peut dépasser, comme toujours ; la dernière usine aussi, parce qu'une
+        # colonie sans usine n'en est pas une. Rien ne bouge pour une colonie qui
+        # tenait. Porté du web le 2026-11-30.
+        laid = _place_colony(num_factories)
+        if not opts.factories:
+            while (num_factories > 1
+                   and not _fits_command_center(laid[0], laid[1], cc_level, diameter)):
+                num_factories -= 1
+                laid = _place_colony(num_factories)
+        pins, links, lp_pin_1b, lp_arms = laid
 
         num_pins = len(pins)
         routes = []
@@ -2346,12 +2507,121 @@ def _build_p4_template(product_name, planet_type, cc_level, diameter, include_p2
     num_htf   = 1
     num_lps   = max(1, min(3, math.ceil(len(all_p2) / 2))) if include_p2_factories else 1
 
+    def _layout():
+        """Pose les structures et les liens pour les compteurs actuels.
+
+        Existe à part pour que `_fits` mesure la colonie qu'il s'apprête à
+        rendre, et pas seulement son estimation. Miroir de `layout` dans le
+        p4.ts de l'outil web.
+        """
+        lp_lats = [CENTER_LAT]
+        if num_lps >= 2:
+            lp_lats.append(CENTER_LAT + sp)
+        if num_lps >= 3:
+            lp_lats.append(CENTER_LAT - sp)
+
+        pins = []
+        p2_factory_info = {}
+
+        if include_p2_factories and p2_counts:
+            lp_p2 = [[] for _ in range(num_lps)]
+            for i, p2n in enumerate(all_p2):
+                lp_p2[i % num_lps].append(p2n)
+
+            for lp_idx in range(num_lps):
+                row_lat = lp_lats[lp_idx]
+                next_lon_idx = {-1: 1, 1: 1}   # prochain emplacement libre de chaque côté du LP
+                for slot, p2n in enumerate(lp_p2[lp_idx]):
+                    p2_id = NAME_TO_ID[p2n]
+                    cnt = p2_counts.get(p2n, 1)
+                    side = -1 if slot % 2 == 0 else 1
+                    chain = []
+                    for k in range(cnt):
+                        lon = side * next_lon_idx[side] * sp
+                        next_lon_idx[side] += 1
+                        pins.append(_make_pin(row_lat, lon, aif_type, schematic_id=p2_id))
+                        chain.append(len(pins))
+                    p2_factory_info[p2n] = {"lp_idx": lp_idx, "chain": chain}
+
+        p3_hub_lp_idx = min(1, num_lps - 1) if include_p2_factories else 0
+        p3_hub_lat = lp_lats[p3_hub_lp_idx] + sp
+        p3_factory_info = {}
+        p3_hub_pin = None
+
+        slot = 0
+        for p3_name, _ in p3_inputs:
+            p3_id = NAME_TO_ID[p3_name]
+            cnt = p3_counts[p3_name]
+            chain = []
+            for k in range(cnt):
+                if slot == 0 and k == 0:
+                    pins.append(_make_pin(p3_hub_lat, 0.0, aif_type, schematic_id=p3_id))
+                    p3_hub_pin = len(pins)
+                else:
+                    side = 1 if (slot + k) % 2 == 1 else -1
+                    offset = ((slot + k + 1) // 2)
+                    lon = side * offset * sp
+                    pins.append(_make_pin(p3_hub_lat, lon, aif_type, schematic_id=p3_id))
+                chain.append(len(pins))
+            p3_factory_info[p3_name] = {"chain": chain}
+            slot += cnt
+
+        if p3_hub_pin is None and pins:
+            p3_hub_pin = len(pins)
+
+        htf_lat = p3_hub_lat + sp
+        pins.append(_make_pin(htf_lat, 0.0, htf_type, schematic_id=p4_tid))
+        htf_pin = len(pins)
+
+        lp_pin_1b = []
+        for lp_idx in range(num_lps):
+            pins.append(_make_pin(lp_lats[lp_idx], 0.0, lp_type))
+            lp_pin_1b.append(len(pins))
+
+        links = []
+        for i in range(1, num_lps):
+            links.append({"D": lp_pin_1b[0], "Lv": 0, "S": lp_pin_1b[i]})
+
+        for p2n, info in p2_factory_info.items():
+            lp_1b = lp_pin_1b[info["lp_idx"]]
+            chain = info["chain"]
+            if chain:
+                links.append({"D": lp_1b, "Lv": 0, "S": chain[0]})
+            for k in range(1, len(chain)):
+                links.append({"D": chain[k - 1], "Lv": 0, "S": chain[k]})
+
+        p3_lp = lp_pin_1b[p3_hub_lp_idx]
+        if p3_hub_pin:
+            links.append({"D": p3_lp, "Lv": 0, "S": p3_hub_pin})
+
+        for p3_name, info in p3_factory_info.items():
+            for pin in info["chain"]:
+                if pin != p3_hub_pin:
+                    links.append({"D": p3_hub_pin, "Lv": 0, "S": pin})
+
+        links.append({"D": p3_hub_pin, "Lv": 0, "S": htf_pin})
+        return (pins, links, p2_factory_info, p3_factory_info, p3_hub_lp_idx,
+                p3_hub_pin, p3_lp, htf_pin, lp_pin_1b)
+
     def _fits():
         """Vrai si les compteurs P2/P3 actuels tiennent dans le budget du CC."""
         total_aif = sum(p2_counts.values()) + sum(p3_counts.values())
         total_links = max(0, num_lps - 1) + total_aif + num_htf
-        return _try_budget(num_lps, total_aif, num_htf, total_links, cc_level, diameter,
-                           EXTRA_SPACINGS_P4_BUILDER)[0]
+        if not _try_budget(num_lps, total_aif, num_htf, total_links, cc_level, diameter,
+                           EXTRA_SPACINGS_P4_BUILDER)[0]:
+            return False
+        # L'estimation compte chaque lien pour un espacement, plus une seule
+        # travée longue. La colonie en pose davantage : le pad rejoint
+        # directement sa troisième et sa cinquième rangée de P2, à trois et cinq
+        # espacements, et le moyeu des P3 ses usines jusqu'à trois. Sur 7 352
+        # colonies P1 → P4 (CC2 à CC5, de 1 000 à 60 000 km de rayon), 1 814
+        # dépassaient ainsi leur centre de commande sans rien de saisi à la main
+        # (web, 2026-11-11) ; EVE construit ce que le budget permet et laisse le
+        # reste. La disposition est donc aussi mesurée à la longueur réelle de
+        # ses liens. L'estimation reste devant : une colonie qui tenait vraiment
+        # sort identique, et seules celles qui dépassaient en perdent.
+        pins, links = _layout()[:2]
+        return _fits_command_center(pins, links, cc_level, diameter)
 
     while True:
         if _fits():
@@ -2384,92 +2654,8 @@ def _build_p4_template(product_name, planet_type, cc_level, diameter, include_p2
                 else:
                     p2_counts[p2n] -= 1
 
-    lp_lats = [CENTER_LAT]
-    if num_lps >= 2:
-        lp_lats.append(CENTER_LAT + sp)
-    if num_lps >= 3:
-        lp_lats.append(CENTER_LAT - sp)
-
-    pins = []
-    p2_factory_info = {}
-
-    if include_p2_factories and p2_counts:
-        lp_p2 = [[] for _ in range(num_lps)]
-        for i, p2n in enumerate(all_p2):
-            lp_p2[i % num_lps].append(p2n)
-
-        for lp_idx in range(num_lps):
-            row_lat = lp_lats[lp_idx]
-            next_lon_idx = {-1: 1, 1: 1}   # prochain emplacement libre de chaque côté du LP
-            for slot, p2n in enumerate(lp_p2[lp_idx]):
-                p2_id = NAME_TO_ID[p2n]
-                cnt = p2_counts.get(p2n, 1)
-                side = -1 if slot % 2 == 0 else 1
-                chain = []
-                for k in range(cnt):
-                    lon = side * next_lon_idx[side] * sp
-                    next_lon_idx[side] += 1
-                    pins.append(_make_pin(row_lat, lon, aif_type, schematic_id=p2_id))
-                    chain.append(len(pins))
-                p2_factory_info[p2n] = {"lp_idx": lp_idx, "chain": chain}
-
-    p3_hub_lp_idx = min(1, num_lps - 1) if include_p2_factories else 0
-    p3_hub_lat = lp_lats[p3_hub_lp_idx] + sp
-    p3_factory_info = {}
-    p3_hub_pin = None
-
-    slot = 0
-    for p3_name, _ in p3_inputs:
-        p3_id = NAME_TO_ID[p3_name]
-        cnt = p3_counts[p3_name]
-        chain = []
-        for k in range(cnt):
-            if slot == 0 and k == 0:
-                pins.append(_make_pin(p3_hub_lat, 0.0, aif_type, schematic_id=p3_id))
-                p3_hub_pin = len(pins)
-            else:
-                side = 1 if (slot + k) % 2 == 1 else -1
-                offset = ((slot + k + 1) // 2)
-                lon = side * offset * sp
-                pins.append(_make_pin(p3_hub_lat, lon, aif_type, schematic_id=p3_id))
-            chain.append(len(pins))
-        p3_factory_info[p3_name] = {"chain": chain}
-        slot += cnt
-
-    if p3_hub_pin is None and pins:
-        p3_hub_pin = len(pins)
-
-    htf_lat = p3_hub_lat + sp
-    pins.append(_make_pin(htf_lat, 0.0, htf_type, schematic_id=p4_tid))
-    htf_pin = len(pins)
-
-    lp_pin_1b = []
-    for lp_idx in range(num_lps):
-        pins.append(_make_pin(lp_lats[lp_idx], 0.0, lp_type))
-        lp_pin_1b.append(len(pins))
-
-    links = []
-    for i in range(1, num_lps):
-        links.append({"D": lp_pin_1b[0], "Lv": 0, "S": lp_pin_1b[i]})
-
-    for p2n, info in p2_factory_info.items():
-        lp_1b = lp_pin_1b[info["lp_idx"]]
-        chain = info["chain"]
-        if chain:
-            links.append({"D": lp_1b, "Lv": 0, "S": chain[0]})
-        for k in range(1, len(chain)):
-            links.append({"D": chain[k - 1], "Lv": 0, "S": chain[k]})
-
-    p3_lp = lp_pin_1b[p3_hub_lp_idx]
-    if p3_hub_pin:
-        links.append({"D": p3_lp, "Lv": 0, "S": p3_hub_pin})
-
-    for p3_name, info in p3_factory_info.items():
-        for pin in info["chain"]:
-            if pin != p3_hub_pin:
-                links.append({"D": p3_hub_pin, "Lv": 0, "S": pin})
-
-    links.append({"D": p3_hub_pin, "Lv": 0, "S": htf_pin})
+    (pins, links, p2_factory_info, p3_factory_info, p3_hub_lp_idx,
+     _p3_hub_pin, p3_lp, htf_pin, lp_pin_1b) = _layout()
 
     num_pins = len(pins)
     routes = []
@@ -2835,6 +3021,18 @@ class TemplateService:
         for key in self.REQUIRED_KEYS:
             if key not in config:
                 raise KeyError(f"Missing required key: {key}")
+        # Le « 4 pads setup » (portage de l'outil web, 2026-11-30) : la colonie
+        # à quatre pads câblée, sur la forme demandée ou en standard, et sinon la
+        # colonie habituelle avec la raison dans `shape_note`. Le panneau ne
+        # pose `four_pads` que là où la case est offerte ; la chaîne est
+        # revérifiée ici pour qu'une config venue d'ailleurs ne se trompe pas.
+        layout = config.get("layout")
+        if isinstance(layout, dict) and layout.get("four_pads"):
+            from src.services.layout_shapes import four_pads_preview, supports_four_pads
+            if supports_four_pads(config["chain_name"]):
+                template, self.shape_note, _shapes = four_pads_preview(
+                    {**config, "use_sf": config.get("use_sf", use_sf)})
+                return template
         template = generate_template_json(
             config["product_name"],
             config["chain_name"],

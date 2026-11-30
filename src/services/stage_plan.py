@@ -27,8 +27,10 @@ REBUILD = "rebuild"    # une autre colonie : rien d'honnête à conserver
 REFUSE = "refuse"      # le contrôle ne sait pas agir ici
 RESHAPE = "reshape"    # la même colonie, redessinée dans la forme demandée
 
-# Le produit, la chaîne et la planète décident *quelle* colonie c'est.
-_RESHAPING = ("product_name", "chain_name", "planet_type")
+# Le produit, la chaîne et la planète décident *quelle* colonie c'est. Le
+# « 4 pads setup » aussi : quatre pads routés vers chaque usine sont une autre
+# colonie, pas la même redessinée (`REBUILD_FIELDS` de l'outil web, 2026-11-17).
+_RESHAPING = ("product_name", "chain_name", "planet_type", "four_pads")
 
 # Une nouvelle forme redessine la même colonie au lieu d'en bâtir une autre.
 # C'était une reconstruction, au motif qu'une forme repose chaque structure et

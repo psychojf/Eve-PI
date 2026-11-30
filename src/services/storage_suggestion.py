@@ -28,7 +28,7 @@ from src.services.colony_model import (EditError, ParseError, add_hub, parse_col
                                        production_set_count, production_set_members,
                                        remove_production_set, route_hubs)
 from src.services.template_service import (CHAINS, ID_TO_NAME, TemplateService,
-                                           analyze_template)
+                                           analyze_template, storage_limit)
 
 # Assez pour trouver toute vraie réponse, et une borne au travail de chaque rendu.
 MOST_STORAGE_TRIED = 12
@@ -180,9 +180,20 @@ def storage_suggestion(template, collection_hours, yield_per_head, min_sets=1):
                      if routed_analysis["buffer_hours"] > base["buffer_hours"] else None)
     if stopped != "budget":
         return routing_alone or StorageSuggestion("none", reason=stopped)
+    # Un pad qui se remplit de produit ne manque pas de stockage, quoi que dise
+    # le budget. `_grow_storage` regarde le budget avant le gain, donc sur une
+    # colonie sans CPU ni énergie de reste il s'arrête sur « budget » sans
+    # apprendre que l'entrepôt n'aurait rien acheté : un entrepôt ne reçoit que
+    # des routes qui nourrissent des usines, il tient des entrées, jamais le
+    # produit. Seize usines haute technologie sur deux pads les remplissent de
+    # Nano-Factories en 25 h, et « aucun entrepôt ne tient dans le budget »
+    # envoyait chercher un budget qui n'aurait pas bougé ce chiffre. Porté du
+    # web 2026-11-30.
+    product_fills_the_pads = storage_limit(routed_analysis) == "pads"
     return (_trade_for_storage(routed, base, options, min_sets)
             or routing_alone
-            or StorageSuggestion("none", reason="budget"))
+            or StorageSuggestion("none",
+                                 reason="no-gain" if product_fills_the_pads else "budget"))
 
 
 def _trade_for_storage(model, base, options, min_sets=1):

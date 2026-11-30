@@ -19,10 +19,13 @@ from decimal import ROUND_HALF_UP, Decimal
 from tkinter import ttk
 
 from src.services.customs_tax import customs_tax_per_hour
-from src.services.planner_model import (PLANNER_RADIUS_KM, PlanTarget, build_plan,
+from src.pi_data import PLANET_TYPES
+from src.services.planner_model import (PLANNER_RADIUS_KM, GroupSource, PlanGroupDraft,
+                                        PlanTarget, build_plan, makes_per_hour,
                                         plannable_products, route_choices,
-                                        target_problem, tax_rate_problem,
-                                        with_planet, with_target, yield_problem)
+                                        row_template_problem, target_problem,
+                                        tax_rate_problem, with_groups, with_planet,
+                                        with_target, yield_problem)
 
 # Le mois du tableur : 365 jours × 24 h ÷ 12.
 HOURS_PER_MONTH = 730
@@ -33,6 +36,15 @@ _CHOOSE_ROUTE = "Choose a product first"
 # Le délai avant de refaire le plan après une frappe : chaque chiffre tapé ne
 # doit pas rebâtir trente colonies.
 _REFRESH_DELAY_MS = 250
+# Le menu Template d'une ligne. Une liste Tk ne sait pas grouper ses lignes :
+# l'origine passe dans le libellé, comme le niveau dans la liste des produits.
+_AUTO_GENERATED = "Auto-generated"
+_LIBRARY_PREFIX = "Library: "
+_PASTED_PREFIX = "Pasted: "
+_PASTE_CHOICE = "Paste JSON…"
+# Le nom d'une colonie collée : son commentaire de jeu, raccourci.
+_PASTED_NAME_LENGTH = 60
+_PLANET_NAMES = {planet_id: name for name, planet_id in PLANET_TYPES.items()}
 
 
 def _pi():
@@ -104,6 +116,22 @@ def shown(value):
     return str(int(number)) if number.is_integer() else repr(number)
 
 
+def pasted_name(template):
+    """Le nom d'un gabarit collé : son commentaire de jeu, raccourci, ou un nom
+    générique.
+
+    Existe parce que le commentaire est le seul nom qu'un gabarit d'EVE porte,
+    et qu'une ligne du tableau ne peut pas afficher un commentaire de 400
+    caractères. Miroir de `pastedName`.
+    """
+    comment = str(template.get("Cmt") or "").strip()
+    if not comment:
+        return "Pasted colony"
+    if len(comment) > _PASTED_NAME_LENGTH:
+        return comment[:_PASTED_NAME_LENGTH - 1] + "…"
+    return comment
+
+
 def _product_choices():
     """Les produits de la liste, « Nom  [Px] », par niveau puis par nom.
 
@@ -133,6 +161,8 @@ class PlannerScreen:
         self.parent = parent
         self._job = None
         self._status = ""
+        # La ligne dont la boîte de collage est ouverte, par `stage.key`.
+        self._pasting = None
         self._labels, self._names = _product_choices()
         self._build()
         self.refresh_now()
@@ -212,9 +242,10 @@ class PlannerScreen:
         head.pack(fill=tk.X, pady=(_px(4), 0))
         tk.Label(head, text="Planner", bg=EVE["bg_deep"], fg=EVE["fg_bright"],
                  font=("Segoe UI", _fs(13), "bold")).pack(side=tk.LEFT)
-        tk.Label(body, text="What you want to make and how, and the planets it takes. "
-                            "Every planet below is a colony Build generates: copy its "
-                            "template or open it on Build.",
+        tk.Label(body, text="What you want to make and how, and the planets it takes, "
+                            "chain by chain. Each row is auto-generated unless you give it "
+                            "one of your colonies of the same chain, from your library or "
+                            "pasted.",
                  bg=EVE["bg_deep"], fg=EVE["fg_dim"], font=("Segoe UI", _fs(9)),
                  anchor=tk.W, justify=tk.LEFT, wraplength=_px(1100)).pack(
                      fill=tk.X, pady=(_px(2), _px(10)))
@@ -570,82 +601,288 @@ class PlannerScreen:
                                         wrap=wrap, bg_key="bg_deep")
         self.status_label.pack(fill=tk.X, pady=(_px(2), _px(8)))
 
-        factories = [stage for stage in plan.stages if stage.role == "factory"]
-        extraction = [stage for stage in plan.stages if stage.role == "extraction"]
-        if factories:
-            self._stage_table(out, "FACTORY PLANETS", factories)
-        if extraction:
-            self._stage_table(out, "EXTRACTION PLANETS", extraction)
+        # Une section par chaîne, dans l'ordre du plan (le niveau le plus haut
+        # d'abord) : c'est la chaîne qui dit quels gabarits une ligne accepte.
+        sections = {}
+        for stage in plan.stages:
+            sections.setdefault(stage.chain_name, []).append(stage)
+        library = self._library_entries()
+        for chain_name, stages in sections.items():
+            self._chain_section(out, chain_name, stages, draft, library)
 
-    def _stage_table(self, parent, title, stages):
-        """Une sorte de planètes du plan par ligne : ce qu'elle fait, où,
-        combien, et son gabarit.
+    def _library_entries(self):
+        """Les colonies de la bibliothèque, (nom, gabarit), lues une fois par rendu.
 
-        Existe pour séparer les usines des extractions, comme le tableur
-        d'origine, et garder sur chaque ligne ce qu'il faut pour aller la
-        construire.
+        Existe parce que chaque ligne filtre la même bibliothèque : la relire par
+        ligne relirait chaque fichier autant de fois qu'il y a de lignes.
+        """
+        try:
+            cards = self.app._read_library()
+        except (AttributeError, OSError):
+            return []
+        return [(card["name"], card["template"]) for card in cards
+                if isinstance(card.get("template"), dict)]
+
+    def _chain_section(self, parent, chain_name, stages, draft, library):
+        """Une section du plan : toutes les lignes d'une même chaîne, une par
+        produit, chacune avec son gabarit, et leur total.
+
+        Existe parce que JF lit son plan chaîne par chaîne (P0 → P1, P1 → P2,
+        P2 → P3, P3 → P4). Chaque ligne prend la colonie auto-générée, une
+        colonie de sa bibliothèque ou une colonie collée — toujours de la chaîne
+        de la section. Miroir de `ChainSection` (outil web, 2026-11-19).
         """
         PI = _pi()
         EVE, _fs, _px = PI.EVE, PI._fs, PI._px
-        card = self._card(parent, title)
+        card = self._card(parent, chain_name.upper())
         table = tk.Frame(card, bg=EVE["bg_card"])
         table.pack(fill=tk.X)
         table.columnconfigure(0, weight=1)
-        heads = ("Makes", "Chain", "Planet", "Each planet", "Needed", "Planets needed",
-                 "Build", "Template")
+        heads = ("Makes", "Planet", "Each planet", "Needed", "Planets needed", "Build",
+                 "Template")
         for column, text in enumerate(heads):
             tk.Label(table, text=text, bg=EVE["bg_card"], fg=EVE["fg_dim"],
                      font=("Segoe UI", _fs(8), "bold"),
-                     anchor=tk.W if column < 3 or column == 7 else tk.E).grid(
+                     anchor=tk.W if column < 2 or column == 6 else tk.E).grid(
                          row=0, column=column, sticky="ew", padx=(0, _px(14)),
                          pady=(0, _px(4)))
 
-        for row, stage in enumerate(stages, start=1):
-            pady = (_px(3), _px(3))
-            makes = tk.Frame(table, bg=EVE["bg_card"])
-            makes.grid(row=row, column=0, sticky="nw", padx=(0, _px(14)), pady=pady)
-            self._label(makes, stage.product_name, fg_key="fg_bright", bold=True).pack(
-                anchor=tk.W)
-            if stage.note:
-                self._label(makes, stage.note, fg_key="fg_dim", size=8,
-                            wrap=_px(360)).pack(anchor=tk.W)
-            if stage.surplus_per_hour:
-                also = ", ".join(f"{rate(per_hour)} {name}/h"
-                                 for name, per_hour in stage.surplus_per_hour.items())
-                self._label(makes, f"Also makes {also} that nothing in this plan uses.",
-                            fg_key="fg_dim", size=8, wrap=_px(360)).pack(anchor=tk.W)
-            if stage.problem:
-                self._label(makes, stage.problem, fg_key="red_text", size=8,
-                            wrap=_px(360)).pack(anchor=tk.W)
+        row = 1
+        for stage in stages:
+            self._stage_row(table, row, stage, draft, library)
+            row += 1
+            if self._pasting == stage.key:
+                self._paste_row(table, row, stage, draft)
+                row += 1
 
-            self._label(table, stage.chain_name, fg_key="fg").grid(
-                row=row, column=1, sticky="nw", padx=(0, _px(14)), pady=pady)
+        built = [stage for stage in stages if stage.problem is None]
+        exact = sum(stage.planets_exact for stage in built)
+        build = sum(stage.planets for stage in built)
+        tk.Frame(table, bg=EVE["border"], height=1).grid(
+            row=row, column=0, columnspan=len(heads), sticky="ew", pady=(_px(4), _px(4)))
+        row += 1
+        self._label(table, "Total", fg_key="fg_bright", bold=True).grid(
+            row=row, column=0, sticky="w", padx=(0, _px(14)))
+        for column, text, bold in ((4, fixed2(exact), False), (5, whole(build), True)):
+            tk.Label(table, text=text, bg=EVE["bg_card"],
+                     fg=EVE["fg_bright"] if bold else EVE["fg"],
+                     font=("Consolas", _fs(10), "bold") if bold else ("Consolas", _fs(10)),
+                     anchor=tk.E).grid(row=row, column=column, sticky="e",
+                                       padx=(0, _px(14)))
+
+    def _stage_row(self, table, row, stage, draft, library):
+        """Une ligne du plan : ce qu'elle fait, où, combien, et son gabarit.
+
+        Le menu Template n'offre que les colonies de la bibliothèque qui tournent
+        la chaîne de la ligne (`row_template_problem`) ; une colonie choisie puis
+        supprimée de la bibliothèque reste nommée telle qu'elle est comptée.
+        """
+        PI = _pi()
+        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
+        pady = (_px(3), _px(3))
+        own = (draft.groups or {}).get(stage.product_name) or ()
+        group = stage.groups[0] if stage.groups else None
+        live = group is not None and group.source == "live"
+
+        makes = tk.Frame(table, bg=EVE["bg_card"])
+        makes.grid(row=row, column=0, sticky="nw", padx=(0, _px(14)), pady=pady)
+        self._label(makes, stage.product_name, fg_key="fg_bright", bold=True).pack(anchor=tk.W)
+        if stage.note:
+            self._label(makes, stage.note, fg_key="fg_dim", size=8, wrap=_px(360)).pack(
+                anchor=tk.W)
+        if stage.surplus_per_hour:
+            also = ", ".join(f"{rate(per_hour)} {name}/h"
+                             for name, per_hour in stage.surplus_per_hour.items())
+            self._label(makes, f"Also makes {also} that nothing in this plan uses.",
+                        fg_key="fg_dim", size=8, wrap=_px(360)).pack(anchor=tk.W)
+        if stage.problem:
+            self._label(makes, stage.problem, fg_key="red_text", size=8, wrap=_px(360)).pack(
+                anchor=tk.W)
+        elif group is not None and group.problem:
+            self._label(makes, group.problem, fg_key="red_text", size=8, wrap=_px(360)).pack(
+                anchor=tk.W)
+
+        if live and not own:
             planet = self._combo(table, list(stage.planet_types), 10,
                                  lambda value, s=stage: self._pick_planet(s, value))
             planet.set(stage.planet_type or "")
-            planet.grid(row=row, column=2, sticky="nw", padx=(0, _px(14)), pady=pady)
+        elif live:
+            planet = self._combo(table, list(group.planet_types), 10,
+                                 lambda value, s=stage: self._pick_group_planet(s, value))
+            planet.set(group.planet_type or "")
+        else:
+            planet = self._label(table, (group.planet_type if group is not None else None)
+                                 or "Unknown planet", fg_key="fg")
+        planet.grid(row=row, column=1, sticky="nw", padx=(0, _px(14)), pady=pady)
 
-            ok = stage.problem is None
-            cells = (f"{rate(stage.per_planet_per_hour)}/h" if ok else "—",
-                     f"{rate(stage.demand_per_hour)}/h",
-                     fixed2(stage.planets_exact) if ok else "—",
-                     whole(stage.planets) if ok else "—")
-            for offset, text in enumerate(cells):
-                bold = offset == 3
-                tk.Label(table, text=text, bg=EVE["bg_card"],
-                         fg=EVE["fg_bright"] if bold else EVE["fg"],
-                         font=("Consolas", _fs(10), "bold") if bold
-                         else ("Consolas", _fs(10)), anchor=tk.E).grid(
-                             row=row, column=3 + offset, sticky="ne",
-                             padx=(0, _px(14)), pady=pady)
+        ok = stage.problem is None
+        cells = (f"{rate(stage.per_planet_per_hour)}/h"
+                 if ok and stage.per_planet_per_hour > 0 else "—",
+                 f"{rate(stage.demand_per_hour)}/h",
+                 fixed2(stage.planets_exact) if ok else "—",
+                 whole(stage.planets) if ok else "—")
+        for offset, text in enumerate(cells):
+            bold = offset == 3
+            tk.Label(table, text=text, bg=EVE["bg_card"],
+                     fg=EVE["fg_bright"] if bold else EVE["fg"],
+                     font=("Consolas", _fs(10), "bold") if bold else ("Consolas", _fs(10)),
+                     anchor=tk.E).grid(row=row, column=2 + offset, sticky="ne",
+                                       padx=(0, _px(14)), pady=pady)
 
-            actions = tk.Frame(table, bg=EVE["bg_card"])
-            actions.grid(row=row, column=7, sticky="nw", pady=pady)
-            state = tk.NORMAL if stage.template is not None else tk.DISABLED
-            self._button(actions, "Copy JSON", lambda s=stage: self._copy(s),
-                         state=state).pack(side=tk.LEFT, ipadx=_px(6))
-            self._button(actions, "Open in Build", lambda s=stage: self._open(s),
-                         state=state).pack(side=tk.LEFT, padx=(_px(6), 0), ipadx=_px(6))
+        cell = tk.Frame(table, bg=EVE["bg_card"])
+        cell.grid(row=row, column=6, sticky="nw", pady=pady)
+        fits = [(name, template) for name, template in library
+                if row_template_problem(template, stage, draft.yield_per_head) is None]
+        own_source = own[0].source if own else None
+        choices = [_AUTO_GENERATED]
+        current = _AUTO_GENERATED
+        if own_source is not None and own_source.kind == "template":
+            in_library = (own_source.origin == "library"
+                          and any(name == own_source.name for name, _t in fits))
+            if in_library:
+                current = f"{_LIBRARY_PREFIX}{own_source.name}"
+            else:
+                prefix = _PASTED_PREFIX if own_source.origin == "pasted" else _LIBRARY_PREFIX
+                current = f"{prefix}{own_source.name}"
+                choices.append(current)
+        choices.extend(f"{_LIBRARY_PREFIX}{name}" for name, _t in fits)
+        choices.append(_PASTE_CHOICE)
+        menu = self._combo(cell, choices, 28,
+                           lambda value, s=stage, f=fits, c=current:
+                           self._pick_template(s, value, f, c))
+        menu.set(current)
+        menu.pack(anchor=tk.W)
+        actions = tk.Frame(cell, bg=EVE["bg_card"])
+        actions.pack(anchor=tk.W, pady=(_px(3), 0))
+        state = tk.NORMAL if group is not None and group.template is not None else tk.DISABLED
+        self._button(actions, "Copy JSON", lambda s=stage, g=group: self._copy(s, g),
+                     state=state).pack(side=tk.LEFT, ipadx=_px(6))
+        self._button(actions, "Open in Build", lambda s=stage, g=group: self._open(s, g),
+                     state=state).pack(side=tk.LEFT, padx=(_px(6), 0), ipadx=_px(6))
+
+    def _paste_row(self, table, row, stage, draft):
+        """Une boîte où coller le JSON d'une colonie, lue à mesure qu'on colle.
+
+        Existe pour qu'un collage se fasse en un geste — la boîte prend le focus,
+        Ctrl+V, un bouton — et qu'un JSON illisible ou une colonie qui ne convient
+        pas soit refusé tout de suite, bouton grisé et raison sous la boîte, avec
+        la même lecture que l'écran JSON. Miroir de `PasteBox`.
+        """
+        PI = _pi()
+        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
+        box = tk.Frame(table, bg=EVE["bg_card"])
+        box.grid(row=row, column=0, columnspan=7, sticky="ew", pady=(0, _px(6)))
+        self._label(box, f"Template JSON for {stage.product_name}", fg_key="fg_dim",
+                    size=8).pack(anchor=tk.W)
+        text = tk.Text(box, height=4, bg=EVE["bg_input"], fg=EVE["fg_bright"],
+                       insertbackground=EVE["accent"], relief=tk.FLAT, wrap=tk.CHAR,
+                       font=("Consolas", _fs(9)))
+        text.pack(fill=tk.X, pady=(_px(2), _px(2)))
+        note = self._label(box, "", fg_key="fg_dim", size=8, wrap=_px(1000))
+        note.pack(anchor=tk.W)
+        buttons = tk.Frame(box, bg=EVE["bg_card"])
+        buttons.pack(anchor=tk.W, pady=(_px(3), 0))
+        chosen = {"template": None}
+        use = self._button(buttons, "Use for this row",
+                           lambda: self._use_pasted(stage, chosen["template"]),
+                           state=tk.DISABLED)
+        use.pack(side=tk.LEFT, ipadx=_px(6))
+        self._button(buttons, "Cancel", self._cancel_paste).pack(
+            side=tk.LEFT, padx=(_px(6), 0), ipadx=_px(6))
+
+        def read(_event=None):
+            """Relit la boîte : l'aperçu de ce qu'une planète fera, ou le refus."""
+            raw = text.get("1.0", tk.END)
+            template, refusal = None, None
+            if raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, dict) or "P" not in parsed:
+                        raise ValueError("not a PI template (no structure list)")
+                    refusal = row_template_problem(parsed, stage, draft.yield_per_head)
+                    template = parsed if refusal is None else None
+                except (ValueError, TypeError, KeyError) as exc:
+                    refusal = f"That is not template JSON: {exc}"
+            chosen["template"] = template
+            if template is not None:
+                planet = _PLANET_NAMES.get(template.get("Pln")) or "an unknown planet type"
+                made = makes_per_hour(template, stage.product_name, draft.yield_per_head)
+                note.config(text=f"{pasted_name(template)}: {rate(made)} "
+                                 f"{stage.product_name}/h per planet, on {planet}.",
+                            fg=EVE["fg"])
+            else:
+                note.config(text=refusal or "", fg=EVE["red_text"])
+            use.config(state=tk.NORMAL if template is not None else tk.DISABLED)
+
+        def modified(_event=None):
+            """Relit la boîte à chaque changement, frappe, Ctrl+V ou menu.
+
+            `<<Modified>>` ne part que quand le drapeau passe à vrai : on le
+            remet à faux pour entendre le changement suivant, et ce second
+            événement, drapeau déjà faux, ne relit rien.
+            """
+            if text.edit_modified():
+                text.edit_modified(False)
+                read()
+
+        text.bind("<<Modified>>", modified)
+        text.after_idle(text.focus_set)
+
+    def _set_row(self, stage, groups):
+        """Remplace les groupes d'une ligne ; aucun la ramène à l'auto-générée."""
+        self._set_draft(with_groups(self.draft, stage.product_name, groups), delay=False)
+
+    def _pick_template(self, stage, value, fits, current):
+        """Le choix du menu Template d'une ligne.
+
+        « Paste JSON… » ouvre la boîte sous la ligne sans rien changer au plan ;
+        le choix déjà affiché ne fait rien.
+        """
+        if value == _PASTE_CHOICE:
+            self._pasting = stage.key
+            self.refresh_now()
+            return
+        self._pasting = None
+        if value == current:
+            self.refresh_now()
+            return
+        if value == _AUTO_GENERATED:
+            self._set_row(stage, ())
+            return
+        if value.startswith(_LIBRARY_PREFIX):
+            name = value[len(_LIBRARY_PREFIX):]
+            for entry_name, template in fits:
+                if entry_name == name:
+                    self._set_row(stage, (PlanGroupDraft(
+                        id="g1", source=GroupSource("template", origin="library",
+                                                    name=entry_name, template=template),
+                        planets=None),))
+                    return
+
+    def _pick_group_planet(self, stage, planet_type):
+        """Le type de planète du groupe auto-généré que la ligne porte déjà."""
+        own = (self.draft.groups or {}).get(stage.product_name) or ()
+        if not own:
+            return
+        first = own[0]
+        self._set_row(stage, (PlanGroupDraft(id=first.id,
+                                             source=GroupSource("live", planet_type=planet_type),
+                                             planets=first.planets),) + tuple(own[1:]))
+
+    def _use_pasted(self, stage, template):
+        """La colonie collée devient le gabarit de la ligne."""
+        if template is None:
+            return
+        self._pasting = None
+        self._set_row(stage, (PlanGroupDraft(
+            id="g1", source=GroupSource("template", origin="pasted",
+                                        name=pasted_name(template), template=template),
+            planets=None),))
+
+    def _cancel_paste(self):
+        """Ferme la boîte de collage sans rien changer."""
+        self._pasting = None
+        self.refresh_now()
 
     def _pick_planet(self, stage, planet_type):
         """Le type de planète choisi pour une étape, retenu par sa clé."""
@@ -653,30 +890,33 @@ class PlannerScreen:
             return
         self._set_draft(with_planet(self.draft, stage, planet_type), delay=False)
 
-    def _copy(self, stage):
-        """Copie le gabarit d'une étape tel qu'EVE l'attend, en JSON compact.
+    def _copy(self, stage, group):
+        """Copie le gabarit d'un groupe tel qu'EVE l'attend, en JSON compact.
 
         Existe pour donner la colonie en un clic, sans passer par Build. Même
         texte que le bouton Copy de l'écran JSON : les séparateurs par défaut de
-        `json.dumps`, ceux qu'EVE relit.
+        `json.dumps`, ceux qu'EVE relit. Un gabarit collé ou pris dans la
+        bibliothèque ressort tel qu'il a été compté.
         """
-        if stage.template is None:
+        if group is None or group.template is None:
             return
         root = self.app.root
         root.clipboard_clear()
-        root.clipboard_append(json.dumps(stage.template, default=str))
-        self._status = (f"Copied the {stage.product_name} planet ({stage.chain_name}, "
-                        f"{stage.planet_type or 'no planet'}) as compact JSON.")
+        root.clipboard_append(json.dumps(group.template, default=str))
+        what = (f"({group.chain_name or stage.chain_name}, {group.planet_type or 'no planet'})"
+                if group.source == "live"
+                else f"({group.name}, {group.planet_type or 'unknown planet'})")
+        self._status = f"Copied the {stage.product_name} planet {what} as compact JSON."
         try:
             self.status_label.config(text=self._status)
         except (AttributeError, tk.TclError):
             pass
 
-    def _open(self, stage):
-        """La planète de cette étape, sur Build : la colonie que le plan a comptée."""
-        if stage.template is None:
+    def _open(self, stage, group):
+        """La colonie de cette ligne, sur Build : celle que le plan a comptée."""
+        if group is None or group.template is None:
             return
-        self.app._open_plan_stage(stage, self.draft)
+        self.app._open_plan_group(stage, group, self.draft)
 
     # ── La molette ──────────────────────────────────────────────────────
 

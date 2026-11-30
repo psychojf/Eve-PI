@@ -1,10 +1,12 @@
 # EVE PI Template Generator
 
-A desktop tool for EVE Online players that generates ready-to-import Planetary Interaction (PI) installation templates. Based on the original spreadsheet by Razkin.
+A desktop tool for EVE Online players that generates ready-to-import Planetary Interaction (PI) installation templates, and plans how many planets a production target takes. Based on the original spreadsheet by Razkin.
 
 > **Heads-up:** the web version of this tool is where development happens first. Both share the same colony engine — the generators are tested against each other, so a colony both tools can build comes out identical — but new features reach this desktop tool later, and it may run a version or two behind.
 
 ![A Coolant factory colony on a Barren planet](2.png)
+
+The window has a rail down the left with five destinations: **Build** (the settings and the planet), **Planner** (the planets a production target takes), **Library** (your saved colonies), **Proximity Scout** (find a planet to build on) and **JSON** (paste a colony in, copy one out).
 
 ## Features
 
@@ -16,13 +18,14 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 - **A window that fits itself** — The height follows what there is to show, so a colony is never behind a scrollbar. Only if the screen runs out does the text size step down, in 5% increments and never below a floor — growing the window is always tried first
 - **Template Generation** — JSON templates for any PI product (P1–P4) across all planet types and Command Center levels (0–5)
 - **Eight Production Chains** — `P0→P1`, `P0→P2`, `P1→P2`, `P1→P3`, `P2→P3`, `P1→P4`, `P2→P4`, `P3→P4`
-- **Colonies sized to work, not just to fit** — Factory counts follow what the extractors actually produce and how often you are willing to collect, rather than filling the CPU budget with factories that would starve
+- **Colonies sized to work, not just to fit** — Factory counts follow what the extractors actually produce and how often you are willing to collect, rather than filling the CPU budget with factories that would starve. Each colony is then measured as laid out, every link at its real length, and one that would go over the Command Center's CPU or power gives up a structure before you ever see it
 - **Output per hour** — Build a factory colony to a rate instead of to the Command Center, in whole production sets (Camera Drones: *Most that fits — 12/h*, *9/h — 15 factories*, *6/h*, *3/h*). A rate the colony cannot reach stays selected as *(asked)* and the panel says what was built instead. On a colony you arranged by hand it adds or removes whole sets in place, keeping your storage and your moves, and the storage suggestion never trades a set below it. Offered on `P1→P2`, `P1→P3`, `P2→P3`, `P2→P4` and `P3→P4`
+- **4 pads setup** — One checkbox lays a `P1→P2`, `P2→P3` or `P3→P4` colony out on four launch pads, each routed to every factory: unload into any pad and every factory draws from all four. The line under the box says what it does before you tick it, greys it with the reason when the colony cannot take four pads, and a ticked box that stops fitting stays ticked and says in orange that the usual pads were built instead
 - **Material sources** — On `P0→P2`, each P1 input says where it comes from (*"Water — from Aqueous Liquids"*) and can be switched to *haul in*. An input the planet cannot dig is ticked and locked. Hauling both in is simply `P1→P2`, and the chain switches to say so
 - **Counters in the units the colony is built in** — On `P0→P2` a factory is a set: each Advanced Industry Facility brings its Basic ones with it, and an extractor set is one extractor per raw material dug. The fields are named *Advanced* and *Ext sets*, and one arrow click adds one whole set
 - **Manual override with live validation** — Set exact structure counts yourself, arm length included; the layout panel reports CPU, power, link load, material balance and how long storage lasts instead of silently refusing
 - **Nothing is ever stacked** — Every colony the generator can build is checked against EVE's minimum spacing. EVE refuses to import a colony with structures touching, so the generator is the only place that can prevent it
-- **Colony shapes** — The same colony, re-laid as a `#`, a star, a grid, a plus, a diamond, a ring, a spiral or the letters *PI*. The list offers only the shapes that colony can actually take, and **Standard** returns the engine's own layout byte for byte
+- **Colony shapes** — The same colony, re-laid as a `#`, a star, a grid, a plus, a diamond, a ring, a spiral or the letters *PI*. The list offers only the shapes that colony can actually take, four pads included, and **Standard** returns the engine's own layout byte for byte
 - **Routes that drain the right pad first** — Every factory pulls from its own launch pad before any other, so multi-pad colonies consume in parallel instead of emptying one pad while the rest sit full
 
 ### On the planet
@@ -32,8 +35,8 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 - **Hover a structure** — Everything unrelated fades, its routes light up in per-commodity colours, its name follows the pointer, and the full detail (what it produces, what it consumes, per cycle) docks in the corner of the map instead of covering the routes you are trying to read
 - **Collection interval on the planet** — 6h to 168h, on a draggable bar over the map, because its answer is written there: the drop-off panel and "storage lasts"
 - **Drop-off runs / Factory timer** — A floating, foldable panel. For a colony you feed: when the pads jam, in EVE time and local time, and the exact load to bring and to collect. For a colony that mines: how long it keeps producing after the extractor heads stop
-- **Supply notice** — When the extractors and the factories disagree, the planet says so in numbers (*"The heads pull 20,000/h and the factories eat 24,000/h"*) with a button that adds or removes exactly the factories — or factory sets — that close the gap
-- **Storage suggestion** — When storage runs out before the interval you asked for, the planet offers the fix as a button: *"Add 1 storage facility — lasts 63.8h"*. When no storage facility fits the budget, it offers to trade the fewest production sets for storage, and says what share of the output that keeps. When nothing can be traded, it offers the same product built from the tier above
+- **Supply notice** — When the extractors and the factories disagree, the planet says so in numbers (*"The heads pull 60,000/h and the factories eat 18,000/h"*) with a button that adds or removes exactly the factories — or factory sets — that close the gap
+- **Storage suggestion** — When storage runs out before the interval you asked for, the planet offers the fix as a button: *"Add 2 storage facilities — lasts 175.4h"*. When no storage facility fits the budget, it offers to trade the fewest production sets for storage, and says what share of the output that keeps. When nothing can be traded, it offers the same product built from the tier above
 - **Move structures by hand** — Drag any building on the map; CPU and power update *during* the drag. Crowding is shown, never refused — landing on a neighbour is your call, the same way an over-budget colony is
 - **Settings that edit rather than replace** — Radius and Command Center level re-price the colony without moving anything; the counters edit it in place and keep every structure you positioned yourself. Only product, chain and planet type describe a *different* colony, and only those rebuild it
 - **Reset template** — Brings back the colony the generator made, dropping moves, added or removed structures and applied suggestions, while keeping every setting in the panel
@@ -44,7 +47,7 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 
 - **Bill of Materials** — One factory's recipe, plus the whole colony's throughput both per hour and **per collection trip** — what it extracts, what you must haul in, what you collect. The per-trip column is the number you load a hauler against, and it is capped at what storage actually survives: ask 48h of a colony that jams at 33 and it says so and computes for 33
 - **Intermediates** — What a multi-stage colony makes and uses on the planet, made and used per hour side by side. A pair that differs is the gap that HAUL IN or COLLECT carries
-- **Routes table** — Every route in the template, in the order EVE reads them, with its commodity, quantity and the structures it passes through. Folded by default; a P1→P3 colony carries over 90
+- **Routes table** — Every route in the template, in the order EVE reads them, with its commodity, quantity and the structures it passes through. Folded by default; a P1→P3 colony carries over 60
 - **What the game will refuse** — A link over 1,250 m³/h names itself, with the level to upgrade it to in game and what that costs in CPU and power. A route through more than 7 structures is called out in red: EVE builds every other route of the template and silently drops that one. Structures closer than the minimum spacing are listed by number, and a colony over budget names the Command Center level that would carry it
 - **Repair for EVE** — One button for what can be fixed without moving or removing a structure: a route that is too long loads or unloads at the nearest launch pad or storage instead, and an overloaded link is written into the template at the level it needs, so it arrives in game already upgraded. The button says what it will do before you press it (*"Repair for EVE — reroute 3 routes, upgrade 1 link"*) and is not shown when there is nothing to repair
 - **Extraction coverage** — When a colony runs more factories than its heads support, the BOM says so in words (*"6 of 7 factories are fed by extraction; the rest need 2,000/h of Planktic Colonies hauled in"*)
@@ -56,16 +59,17 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 
 ### Planning a production target
 
-- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes: what each one makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals for planets, factory planets, extraction planets and characters, at your planets per character
-- **Every planet is a real colony** — Each row is the colony Build generates for it, at your Command Center level and yield on a 5,000 km planet, so no count is an estimate of some other layout. **Copy JSON** puts its template on the clipboard; **Open in Build** puts that very colony on the planet. The plan stays where you left it on the way back
-- **Said out loud** — What a planet imports comes from planets of its own on the tier below, a by-product nothing uses is shown on its row (*"Also makes 15 Oxides/h that nothing in this plan uses"*), and a P2 that no planet type can extract on its own is made from P1, with a note saying why
+- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes in **one section per chain**, highest tier first, down to the extraction planets — each section with its **Total**. Every row says what it makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals across the top for planets, factory planets, extraction planets and characters, at your planets per character
+- **Every planet is a real colony** — By default each row is the colony Build generates for it, at your Command Center level and yield on a 5,000 km planet, so no count is an estimate of some other layout. **Copy JSON** puts its template on the clipboard; **Open in Build** puts that very colony on the planet. The plan stays where you left it on the way back
+- **Your own colonies in the plan** — A row's **Template** menu offers *Auto-generated*, the colonies of your library that run that row's chain and make its product, and *Paste JSON…*. A pasted colony is read as it lands: it says what one planet of it makes per hour, or it is refused out loud — unreadable JSON, a colony that makes something else, or one of another chain, with the *How* route that would take it. The plan then counts that colony as it is, and Open in Build opens it untouched
+- **Said out loud** — What a planet imports comes from planets of its own on the tier below, a by-product nothing uses is shown on its row (*"Also makes 15 Oxides/h that nothing in this plan uses."*), and a P2 that no planet type can extract on its own is made from P1, with a note saying why
 - **Customs tax** — Per hour and per month, on the game's fixed value per tier, for everything that leaves and enters a planet, at your rate. No prices and no network
 
 ### Finding a planet, keeping a colony
 
 - **Proximity Scout** — Scans every system within N jumps and lists their planets with type icons and radii. Runs entirely from a bundled SDE snapshot (8,490 systems, 67,693 PI planets): no network, no ESI outage, a 4-jump scan in under a millisecond. Choose the P1 you mean to extract and the planet filter narrows to the types that carry its raw material. Click any planet to build for it, with its type *and* radius carried across
 - **History** — Always on. Every build, every applied suggestion and every hand-made move is recorded, so stopping and coming back is not a decision you have to make in advance
-- **Library** — Your own colonies as cards: chain, planet, structure count, save date and a breakdown, all readable without opening anything. Search filters on name and comment. Load, Edit or Delete
+- **Library** — Your own colonies as cards: chain, planet, structure count, save date and a breakdown, all readable without opening anything. Search filters on name and comment. Load, Edit or Delete. The Planner offers them on the rows they fit
 - **Opening a template fills the panel** — Product, chain, planet type, radius and Command Center level are derived from the colony itself, never from its file name or comment, so a template from a forum post reads correctly too
 - **JSON workspace** — Import from file, paste or clipboard; export by copy or file. Everything lands on the Build stage with the panel filled in
 - **A pasted colony is checked as it opens** — If EVE would refuse or alter part of a template that came from somewhere else, the planet says so before you carry it into the game (*"EVE would refuse or alter part of it: …"*), and the layout panel says what to do about each point
@@ -77,20 +81,22 @@ A desktop tool for EVE Online players that generates ready-to-import Planetary I
 
 | | |
 |---|---|
-| ![The Planner: the planets a production target takes](18.png) | ![The Planner's extraction planets, one row per P1](19.png) |
-| **Planner** — 12 P4/h on *Extraction → P1 → P4*: 242 planets, 41 characters and the customs tax, with a template to copy or open for every kind of planet | **Extraction planets** — one row per P1, each on a planet type whose ground holds its raw material |
-| ![The Planner on Extraction → P2 → P4, with its notes](20.png) | ![A Planner planet opened on Build](21.png) |
-| **Another route** — *Extraction → P2 → P4*: a P2 no planet can extract on its own is made from P1, and the plan says so | **Open in Build** — the very colony the plan counted, on the planet |
+| ![The Planner: the planets a production target takes, one section per chain](18.png) | ![The Planner's extraction section, one row per P1](19.png) |
+| **Planner** — 12 P4/h on *Extraction → P1 → P4*: 242 planets, 41 characters and the customs tax, then one section per chain with its total, the `P1 → P4` factory planets first | **Extraction planets** — the `P0 → P1` section: one row per P1, each on a planet type whose ground holds its raw material |
+| ![A Planner row with a pasted colony, and one using a library colony](23.png) | ![The Planner on Extraction → P2 → P4, with its notes](20.png) |
+| **A row's own template** — *Paste JSON…* opens a box under the Broadcast Node row and reads the colony as it lands; the row under it already counts a colony from the library | **Another route** — *Extraction → P2 → P4*: a P2 no planet can extract on its own is made from P1, and the plan says so |
+| ![A Planner planet opened on Build](21.png) | ![A P2→P3 Robotics colony on four launch pads](22.png) |
+| **Open in Build** — the very colony the plan counted, on the planet, *Output per hour* under the Command Center | **4 pads setup** — a `P2 → P3` Robotics colony on four launch pads, each routed to every factory |
 | ![Storage suggestion on a Nano-Factory colony](13.png) | ![Hovering a factory: its routes and details](14.png) |
-| **Storage suggestion** — a P1→P4 colony that lasts 39.9h of the 48h asked, and the button that fixes it | **Hover** — the rest of the colony fades, routes light up, details dock in the corner |
+| **Storage suggestion** — a P1→P4 colony that lasts 79.7h of the 168h asked, and the button that fixes it: two storage facilities, 175.4h | **Hover** — the rest of the colony fades, routes light up, details dock in the corner |
 | ![A mixed Nano-Factory colony picked from Ways to build this](11.png) | ![Bacteria extraction with manual counts](8.png) |
-| **Ways to build this, applied** — Nano-Factory making its own Ukomi Super Conductors | **P0→P1 extraction** — manual counts, storage buffer and the factory timer |
+| **Ways to build this, applied** — Nano-Factory making its own Ukomi Super Conductors | **P0→P1 extraction** — manual counts, storage buffer, the supply notice and the factory timer |
 | ![Ways to build this table](12.png) | ![Assign P2 per factory](15.png) |
 | **Ways to build this** — every variant, costed side by side | **Assign P2 per factory** — one P2 per Advanced Industry Facility |
 | ![Proximity Scout filtered by planet type](3.png) | ![The same colony laid out as the letters PI](16.png) |
 | **Proximity Scout** — offline, filtered by planet type | **Shape** — the same 23 factories, re-laid as the letters *PI* |
 | ![A pasted colony with an overloaded link, and the Repair for EVE button](17.png) | ![The Library, one card per saved colony](9.png) |
-| **Repair for EVE** — a pasted P3→P4 colony with one link over capacity: the planet says so, the panel prices the upgrade, the button writes it | **Library** — your saved colonies as cards |
+| **Repair for EVE** — a pasted P3→P4 colony whose first link carries all seven factories: the planet says so, the panel prices the upgrade, the button writes it | **Library** — your saved colonies as cards |
 
 More in the repository root: the empty Build screen (`1.png`), the JSON workspace (`10.png`), the Scout unfiltered and by extracted P1 (`4.png`, `5.png`), Settings (`6.png`) and About (`7.png`).
 
@@ -120,6 +126,16 @@ starts from the numbers you control and builds the colony those imply:
   sets that rate takes, one top-tier factory with its feeders per set, still
   stopped by the Command Center. A `P1→P3` Camera Drones colony at 9/h is three
   sets: 15 factories, and 240/h of each P1 to haul in.
+- **4 pads setup** (optional, on `P1→P2`, `P2→P3` and `P3→P4`). The colony is
+  generated on four launch pads, and shortcut links let every pad reach every
+  factory within EVE's 7-structure route limit and the budget. When that does
+  not fit, the usual pads are built and the panel says so.
+
+Whatever decided the count, the colony is checked once it is laid out, with
+every link priced at its real length. A candidate that would go over the Command
+Center's CPU or power gives up structures until the laid-out colony fits. A count
+you typed yourself is the exception: it is built as asked, and the panel says
+what it costs.
 
 ## Storage facilities
 
@@ -128,6 +144,15 @@ A storage facility only lengthens a trip for goods that pass through it, and
 adds is linked and routed to the factories it can feed, but on each visit you
 move the inputs into it yourself, with an Expedited Transfer from a launch pad.
 The tool says this wherever it offers storage.
+
+How long a colony lasts is measured the way EVE fills it, not as one pool. A
+launch pad or storage facility only holds what a route loads into it or unloads
+from it, and nothing passes between linked structures on its own. Inputs and
+outputs are counted apart: the structures that can feed the same factory form
+one reserve for its inputs, the ones it unloads into form one for its output,
+and the colony lasts until the first reserve runs dry or fills up. Four pads that
+share the inputs are not 40,000 m³ of room for the product when each factory
+unloads onto its own pad.
 
 When a colony is too short for its trip, the suggestion is the smallest change
 that reaches the interval, in this order:
@@ -181,7 +206,10 @@ A shape is taken **only if it adds no fault** to the standard colony: no
 crowding, no CPU or power overrun, no link pushed past its capacity, and enough
 structures for the shape to still read as one. The dropdown therefore lists only
 the shapes the colony on screen can take, and if one is refused after the fact
-the panel says why in a note instead of quietly leaving the rows in place.
+the panel says why in a note instead of quietly leaving the rows in place. With
+**4 pads setup** ticked the shapes are judged on the four-pad colony, and a shape
+that cannot carry the four pads gives way to Standard with a note: the pads are
+the bigger decision.
 
 Cost, measured across every chain, product and planet type: a link is priced by
 its length alone and a tree always has one link fewer than it has structures, so
@@ -245,11 +273,42 @@ build reads *Mixed* in the chain selector, and the whole Build panel — budget
 bars, Bill of Materials — describes the row on the planet.
 
 The column worth reading is **m³ / unit**. A P1 is bulkier per P3 than the P2 it
-becomes — 80 units at 0.38 m³ make 5 at 1.5 m³ — so every input made on the
+becomes — 80 units at 0.19 m³ make 5 at 0.75 m³ — so every input made on the
 planet adds bulk to each unit shipped out, and takes factories from the product.
-On Data Chips at CC5: 10 m³ per unit importing both P2s, 25 making one, 41
+On Data Chips at CC5: 5.0 m³ per unit importing both P2s, 12.6 making one, 20.3
 making both. What the deeper colony buys is a supply chain of P1s alone, which
 extraction planets already produce.
+
+## Planning with the Planner
+
+The Planner answers the question a PI spreadsheet answers: to make this much of
+these products every hour, how many planets do I need, of which types, and what
+goes on each one?
+
+Demand walks down a tier at a time, P4 to P1, because a colony only imports lower
+tiers. What a planet imports becomes demand for planets of its own, made on the
+step of the route just below. On *Extraction → P1 → P4*, the P3s a P1→P4 planet
+cannot make itself come from P1→P3 planets, and the plan lists them.
+
+The plan is laid out **one section per chain**, highest tier first — on
+*Extraction → P1 → P2 → P3 → P4* that is `P3 → P4`, `P2 → P3`, `P1 → P2`, then
+`P0 → P1`. Each row is one kind of planet, and each section ends on its total. The chain of a
+section is also the rule for its templates: a row in the `P3 → P4` section
+accepts only colonies that run `P3 → P4`, never a `P1 → P4` that happens to make
+the same product. Pick a library colony or paste one, and the row counts that
+colony exactly as it is — its own output per planet, its own planet type — while
+*Auto-generated* gives the row back to the generator.
+
+| Route, for 3 Broadcast Node + 3 Integrity Response Drones + 6 Self-Harmonizing Power Core per hour | Planets | Extraction planets | Characters at 6 each |
+|---|---|---|---|
+| Extraction → P1 → P4 | 242 | 218 | 41 |
+| Extraction → P2 → P4 | 190 | 180 | 32 |
+| Extraction → P1 → P2 → P3 → P4 | 252 | 216 | 42 |
+
+At Command Center level 5 and 2000 units per head per hour. Customs tax is
+charged on the game's fixed value per unit — P0 5, P1 400, P2 7,200, P3 60,000 and
+P4 1,200,000 ISK — at your rate, with imports at half, so the P2s and P3s hauled
+between your own planets are taxed too.
 
 ## Requirements
 
@@ -300,7 +359,8 @@ The suite has three halves, which is one more than a suite should have and
 exactly as many as this one needs.
 
 `unittest` covers pure logic — recipes, budgets, layouts, route limits, the
-colony model's edits. It needs no display and runs in about thirty seconds.
+colony model's edits, the Planner's plan. It needs no display and runs in about
+thirty seconds.
 
 `tests/golden.py` holds every chain × product × planet type generated at CC5 and
 compares them byte for byte. Nothing else can tell a refactor that moved nothing
@@ -309,12 +369,13 @@ names what drifted; running it with no argument **rewrites** the baseline, which
 is how an intended change is blessed.
 
 The `*_smoke.py` scripts drive the real Tk application: the rail, the
-unsaved-work guard, the window fit, the map, the wheel scope, the settings. Each
-opens a real window on top of whatever you are doing, and each starts from a
-sandboxed copy of your config and history (`tests/sandbox.py`) so a test run
-never touches your own saved work. Run them back to back as well as singly — a
-full run is slower and more contended than any one script, and that is where
-timing-sensitive behaviour shows up.
+unsaved-work guard, the window fit, the map, the wheel scope, the settings, the
+Planner, the 4 pads setup. Most open a real window on top of whatever you are
+doing, and each starts from a sandboxed copy of your config and history
+(`tests/sandbox.py`) so a test run never touches your own saved work.
+Run them back to back as well as singly — a full run is slower and more
+contended than any one script, and that is where timing-sensitive behaviour
+shows up.
 
 ## Project Structure
 
@@ -336,10 +397,14 @@ PI/
 │   ├── services/
 │   │   ├── template_service.py  # Colony generation + TemplateService
 │   │   ├── colony_model.py      # Parse/edit model: moves, factory sets, storage hubs, routes
-│   │   ├── layout_shapes.py     # Re-lays a built colony as #, star, ring, PI…
+│   │   ├── layout_shapes.py     # Re-lays a built colony as #, star, ring, PI…, and the 4 pads setup
 │   │   ├── route_limits.py      # EVE's own limits: 7 structures a route, link capacity
 │   │   ├── template_doctor.py   # What EVE refuses in any template, and the repair
 │   │   ├── storage_suggestion.py# How much storage reaches the interval, and what to trade for it
+│   │   ├── output_target.py     # Output per hour: what a factory makes, the sets a rate takes
+│   │   ├── build_output.py      # The Output per hour list on Build, and its notes
+│   │   ├── planner_model.py     # The Planner: the planets a target takes, chain by chain
+│   │   ├── customs_tax.py       # Customs tax on the game's fixed value per tier
 │   │   ├── template_describe.py # Reads a colony back into panel settings
 │   │   ├── library_cards.py     # What a library card shows about a template
 │   │   ├── stage_plan.py        # What a setting change may do to a colony
@@ -357,6 +422,7 @@ PI/
 │   └── ui/
 │       ├── stage_view.py        # The open colony and everything that acts on it
 │       ├── map_render.py        # The board: the colony drawn on its planet
+│       ├── planner_screen.py    # The Planner screen: one section per chain
 │       ├── scout_panel.py       # The Proximity Scout panel, window or screen
 │       ├── screens.py           # The rail's destinations and their order
 │       ├── more_tools.py        # The MORE TOOLS window

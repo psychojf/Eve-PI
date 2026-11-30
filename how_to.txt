@@ -265,6 +265,38 @@ Work down the numbered panels:
        shape is a choice you make for one colony, and finding
        the last one laid over the next was not the point.
 
+     4 pads setup — P1 → P2, P2 → P3 and P3 → P4 only, the
+       chains whose factories import every input. Tick it and
+       the colony is built on four launch pads, each routed to
+       every factory: unload into any pad and every factory
+       draws from all four, so a load never has to be split
+       pad by pad. Shortcut links join the pads so that every
+       route stays within EVE's 7 structures and the budget.
+
+       The line under the box says what it does before you
+       tick it. When the colony cannot take four pads at this
+       command center level and radius, the box is greyed and
+       the line says why, starting with
+
+         "4 pads setup doesn't fit this colony."
+
+       Ticked, and then no longer possible — you lowered the
+       command center level, say — the box stays ticked so you
+       can clear it, and an orange line says what was built:
+
+         "... Built with the usual pads instead."
+
+       While it applies, the Pads box under Set counts myself
+       is greyed and reads "4 pads": the setup decides that
+       number. Shapes are judged on the four-pad colony, and
+       one that cannot carry the four pads gives way to
+       Standard with a note — the pads are the bigger
+       decision.
+
+       Not offered on the other chains, nor while WAYS TO
+       BUILD THIS is open or one of its rows is on the planet.
+       ASSIGN P2 PER FACTORY works on the ordinary pads.
+
      Set counts myself — tick this to place exact numbers of
        extractors, heads, factories, pads and arm length.
 
@@ -353,7 +385,8 @@ Work down the numbered panels:
          the interval, amber when it falls short. When it is
          already comfortably past it, the line reads
          "already covered", which is your confirmation that
-         the interval is satisfied rather than ignored.
+         the interval is satisfied rather than ignored. How
+         it is counted: see HOW LONG STORAGE LASTS below.
        "extract N/h · factories use N/h" on extraction
          chains — red when the factories outrun the ground.
        Any number of ⚠ warning lines: a link named as carrying
@@ -377,9 +410,9 @@ Work down the numbered panels:
      structure is one click away — see REPAIR FOR EVE below.
 
      Your yield choice is remembered between sessions. The
-     manual counts are not, nor Output per hour, and neither
-     are the shape nor the collection interval: those two
-     open on Standard and 24h every time.
+     manual counts are not, nor Output per hour, nor 4 pads
+     setup, and neither are the shape nor the collection
+     interval: those two open on Standard and 24h every time.
 
 -----------------------------------------------------------
 COLLECT EVERY — ON THE PLANET
@@ -635,8 +668,8 @@ STORAGE SUGGESTION — STORAGE RUNS OUT BEFORE THE TRIP
      that fit, marked "the most that fits".
 
   2. Trade production for storage
-       "Remove 1 production set and add 1 storage facility
-        — lasts 285.1h, 75% of the output"
+       "Remove 2 production sets and add 2 storage
+        facilities — lasts 169.2h, 91% of the output"
      When not even one storage facility fits the CPU and
      power budget: the fewest production sets removed to
      make room, and the share of the output that survives.
@@ -669,6 +702,22 @@ STORAGE SUGGESTION — STORAGE RUNS OUT BEFORE THE TRIP
 
 Applying a fix is recorded in HISTORY, and Reset template
 takes it back.
+
+HOW LONG STORAGE LASTS
+
+  "Storage lasts" is measured the way EVE fills the pads,
+  not as one big pool. A launch pad or storage facility only
+  holds what a route loads into it or unloads from it, and
+  nothing moves between linked structures on its own.
+
+  Inputs and outputs are counted apart. The structures that
+  can feed the same factory form one reserve for its inputs;
+  the ones it unloads into form one for its product. The
+  colony lasts until the first reserve runs dry or fills up.
+  Four pads that share the inputs are not 40,000 m3 of room
+  for the product when each factory unloads onto its own
+  pad, so a pad carrying three factories' output jams before
+  a pad carrying two.
 
 -----------------------------------------------------------
 DROP-OFF RUNS / FACTORY TIMER
@@ -764,7 +813,7 @@ answers these questions.
     Click to unfold. Every route in the template, numbered
     in the order EVE reads them, with its commodity, its
     quantity and the structures it passes through. Folded
-    by default: a P1 → P3 colony carries over 90.
+    by default: a P1 → P3 colony carries over 60.
 
 The per-trip columns are capped at what storage actually
 survives. Ask 48h of a colony that jams at 33 and the panel
@@ -820,12 +869,13 @@ READING THE PLAN
   extraction planets, characters, and customs tax per hour
   and per month (a month is 730 hours).
 
-  Then one table for factory planets and one for extraction
-  planets, a row per kind of planet:
+  Then the plan itself, ONE SECTION PER CHAIN, highest tier
+  first. On Extraction → P1 → P4 that is P1 → P4 (Factory),
+  P1 → P3 (Factory), P1 → P2 (Factory), then P0 → P1
+  (Extraction). A row per kind of planet:
 
     Makes           what it produces, and anything the plan
                     wants you to know about it
-    Chain           the Build chain that lays it out
     Planet          the planet type, from a list of the
                     types that can hold it; change it and
                     the plan follows
@@ -834,18 +884,68 @@ READING THE PLAN
     Planets needed  the exact ratio, two decimals, like a
                     spreadsheet column
     Build           whole planets to put down
-    Template        Copy JSON and Open in Build
+    Template        the colony the row counts, with
+                    Copy JSON and Open in Build under it
+
+  Each section ends on its Total: the planets needed and the
+  planets to build in that chain, added up.
 
   Copy JSON puts that planet's template on the clipboard,
   ready for EVE. Open in Build takes you to Build with that
   very colony on the planet and the panel set to it; the
   plan is still there when you come back for the next one.
 
+A ROW'S TEMPLATE
+
+  Every row starts on "Auto-generated": the colony Build
+  generates for it. Its Template menu also offers:
+
+    Library: <name>   each colony in your library that runs
+                      the row's chain and makes its product
+    Paste JSON…       a colony from anywhere else
+
+  The section's chain is the rule. A row in the P3 → P4
+  section takes only P3 → P4 colonies, never a P1 → P4 that
+  happens to make the same product — so a library colony
+  missing from a row's menu runs another chain, or makes
+  something else.
+
+  Paste JSON… opens a box under the row. Paste, and the
+  colony is read as it lands. When it fits, the line under
+  the box says what one planet of it makes, e.g.
+
+    "Broadcast Node, Temperate: 1 Broadcast Node/h per
+     planet, on Temperate."
+
+  and "Use for this row" lights up; Cancel closes the box.
+  When it does not fit, the button stays grey and the line
+  says why:
+
+    "That is not template JSON: ..."
+    "This colony makes no Broadcast Node, so it cannot plan
+     this row."
+    "This is a P3 → P4 (Factory) colony and this row is
+     P1 → P4 (Factory). To use it, pick a How route that
+     goes straight from P3 to P4."
+
+  A row on one of your colonies counts it exactly as it is:
+  its own output per planet, on its own planet type (shown
+  as text, since the colony decides it). Copy JSON gives that
+  colony back as it was counted, and Open in Build opens it
+  untouched — asking first if you have unsaved hand-arranged
+  work on Build. Pick "Auto-generated" to hand the row back
+  to the generator.
+
+  A library colony you pick and later delete from the
+  library stays on the row, under the name it was counted
+  with.
+
 HOW IT DECIDES
 
-  Every row is the colony Build itself generates for it, at
-  your command centre level and yield on a 5,000 km planet,
-  so a count is never an estimate of some other layout.
+  By default every row is the colony Build itself generates
+  for it, at your command centre level and yield on a
+  5,000 km planet, so a count is never an estimate of some
+  other layout.
 
   Demand walks down a tier at a time, P4 to P1, because a
   colony only imports lower tiers. What a planet imports
@@ -884,8 +984,10 @@ AN EXAMPLE
   Extraction → P1 → P4 at command centre 5: 24 factory
   planets and 218 extraction planets, 242 in all, 41
   characters at 6 planets each, and 364,140 ISK/h of
-  customs tax at 1%. On Extraction → P1 → P2 → P3 → P4 the
-  same products take 216 extraction planets, 252 in all.
+  customs tax at 1%. Section by section: 12 P1 → P4
+  planets, 3 P1 → P3, 9 P1 → P2 and 218 P0 → P1. On
+  Extraction → P1 → P2 → P3 → P4 the same products take
+  216 extraction planets, 252 in all.
 
   A box left empty or at 0 says why under it: units per
   hour must be above 0 (that line is left out), the yield
@@ -993,6 +1095,10 @@ of replacing it with a different one.
 
 If you have unsaved hand-arranged work, Load and Edit ask
 before replacing it.
+
+The Planner reads the same library: a colony appears in the
+Template menu of every Planner row it can plan — same chain,
+same product. See PLANNER.
 
 -----------------------------------------------------------
 JSON
@@ -1257,6 +1363,16 @@ TIPS
   row. The Planner tells you how many of each to put down
   and on which planet type.
 
+- Already running colonies of your own? Save them to the
+  library, or paste them, and give them to their Planner
+  rows: the plan then counts what your planets really make
+  instead of what the generator would build.
+
+- Feeding a factory planet with one big hauler trip: tick
+  4 pads setup. Every factory draws from all four pads, so
+  you drop the load wherever there is room instead of
+  splitting it pad by pad.
+
 -----------------------------------------------------------
 TROUBLESHOOTING
 -----------------------------------------------------------
@@ -1415,6 +1531,40 @@ The Planner says 0.13 planets needed, and 1 to build
   — Planets needed is the exact ratio; Build rounds each
     kind up to whole planets. That one planet makes more
     than the plan needs, and the rest is spare.
+
+My library colony is not in a Planner row's Template menu
+  — The menu only offers colonies that run the chain of the
+    row's section and make the row's product. A P1 → P4
+    colony cannot plan a row in the P3 → P4 section, even
+    for the same product: pick a How route with that chain,
+    or let the row stay Auto-generated.
+
+"Use for this row" stays grey under a pasted colony
+  — The line under the box says why: the text is not a
+    template, the colony makes something else, or it runs
+    another chain — then it names the How route that would
+    take it.
+
+"4 pads setup" is not in the layout panel
+  — It is only offered on P1 → P2, P2 → P3 and P3 → P4, and
+    not while WAYS TO BUILD THIS is open or one of its rows
+    is on the planet.
+
+"4 pads setup" is greyed out
+  — Four pads, and the links that let each of them reach
+    every factory, do not fit this colony. The line under
+    the box says why; most often the command center level
+    is too low. Raise it, or keep the usual pads.
+
+"... Built with the usual pads instead."
+  — The box was ticked, then something changed (a lower
+    command center level, for one) and four pads no longer
+    fit. The usual colony is on the planet. Untick the box,
+    or change the setting back.
+
+The Pads box is greyed and reads "4 pads"
+  — 4 pads setup decides the number of pads while it
+    applies. Untick it to set the pads yourself.
 
 The window keeps resizing itself
   — That is the fit. It follows what there is to show, so it

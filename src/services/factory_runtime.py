@@ -14,7 +14,7 @@ que `grace.py`, et pour la même raison.
 from collections import namedtuple
 
 from src.pi_data import COMMODITY_SIZE
-from src.services.template_service import get_tier
+from src.services.template_service import get_tier, storage_limit
 
 ManifestEntry = namedtuple("ManifestEntry", ["name", "units", "m3"])
 
@@ -86,7 +86,15 @@ def factory_runtime(analysis):
     return FactoryRuntime(
         applies=True,
         hours=hours,
-        binding="inputs" if import_m3_h >= export_m3_h else "pads",
+        # Ce que le modèle de stockage voit céder en premier, tiré du même calcul
+        # que « hours ». Les deux débits comparés ici en tenaient lieu, et ne
+        # s'accordent que tant que chaque pad reçoit sa part : neuf usines haute
+        # technologie réparties 3/2/2/2 sur quatre pads importent 486 m³/h contre
+        # 450 en sortie, ce qui se lit « entrées à sec », alors que le pad aux
+        # trois usines est plein de produit à 66,7 h. La comparaison reste pour
+        # un dict qui ne vient pas d'`analyze_template`. Porté du web 2026-11-30.
+        binding=(storage_limit(analysis)
+                 or ("inputs" if import_m3_h >= export_m3_h else "pads")),
         bring=manifest_for(analysis.get("imports", {}), hours),
         collect=manifest_for(analysis.get("exports", {}), hours),
         # Directement depuis l'analyse plutôt que « somme(bring.m3) / hours ».

@@ -73,11 +73,14 @@ from src.services.variants import enumerate_recipe_variants
 from src.services.build_output import (OutputTargetView, js_number, output_choices,
                                        output_hint, output_target_view,
                                        target_factory_cap)
-from src.services.planner_model import (PLANNER_RADIUS_KM, builder_config_for_stage,
+from src.services.planner_model import (PLANNER_RADIUS_KM, builder_config_for_group,
+                                        builder_config_for_stage,
                                         create_default_planner_draft)
 from src.ui.planner_screen import PlannerScreen
 from src.services.layout_shapes import (SHAPE_MENU, SHAPES, STANDARD, apply_shape,
-                                        available_shapes)
+                                        available_shapes, four_pads_hint,
+                                        four_pads_preview, four_pads_status,
+                                        supports_four_pads)
 from src.services.route_limits import (MAX_ROUTE_STRUCTURES, link_capacity_at_level,
                                        long_routes_note)
 from src.services.template_doctor import (ESTIMATED_HINT, budget_note, crowded_note,
@@ -3790,6 +3793,24 @@ class PIGeneratorApp:
             "<<ComboboxSelected>>",
             lambda _e: self._set_shape(SHAPE_BY_MENU[self._shape_display.get()]))
 
+        # « 4 pads setup » (portage de l'outil web, 2026-11-30) : quatre pads,
+        # chacun routé vers chaque usine. Montrée seulement sur les chaînes à un
+        # étage, avec sous elle ce qu'elle fait — ou, grisée, pourquoi elle ne
+        # peut rien ; une case cochée qui cesse de rentrer reste cochée, pour
+        # qu'on puisse la décocher, et dit en orange ce qui a été bâti.
+        self.four_pads_var = tk.BooleanVar(value=False)
+        self._four_pads_applied = False
+        self.four_pads_frame = tk.Frame(self.grp_layout, bg=EVE["bg_card"])
+        self.four_pads_chk = ttk.Checkbutton(self.four_pads_frame, text="4 pads setup",
+                                             variable=self.four_pads_var,
+                                             command=self._on_layout_change)
+        self.four_pads_chk.pack(anchor=tk.W)
+        self.four_pads_hint = tk.Label(self.four_pads_frame, text="", bg=EVE["bg_card"],
+                                       fg=EVE["fg_dim"], font=("Segoe UI", _fs(8)),
+                                       anchor=tk.W, justify=tk.LEFT,
+                                       wraplength=_px(CONFIG_PANEL_WIDTH) - _px(40))
+        self.four_pads_hint.pack(anchor=tk.W, padx=(_px(20), 0))
+
         # Compteurs manuels — « valide-moi, ne décide pas à ma place »
         self.manual_var = tk.BooleanVar(value=False)
         self.manual_chk = ttk.Checkbutton(self.grp_layout,
@@ -3800,6 +3821,9 @@ class PIGeneratorApp:
 
         self.manual_frame = tk.Frame(self.grp_layout, bg=EVE["bg_card"])
         self.manual_vars = {}
+        # Les cases elles-mêmes : celle des pads se grise tant que le « 4 pads
+        # setup » décide du nombre.
+        self.manual_boxes = {}
         # Les étiquettes aussi : sur P0 → P2, « Factories » devient « Advanced »,
         # parce que c'est ce que le générateur y lit.
         self.manual_labels = {}
@@ -3844,6 +3868,7 @@ class PIGeneratorApp:
                 sp_box.pack(side=tk.LEFT, padx=(0, 10))
                 sp_box.bind("<KeyRelease>", lambda e: self._on_layout_change())
                 self.manual_vars[key] = var
+                self.manual_boxes[key] = sp_box
             if pair[0][0] == "factories":
                 # Sur P0 → P2 le nombre du champ n'est pas celui des usines de la
                 # carte : chaque Advanced amène sa Basic. Un facteur deux
@@ -4267,6 +4292,12 @@ class PIGeneratorApp:
         # des jeux — et le plafond qu'il impose au générateur, que
         # `target_factory_cap` refuse quand le champ est grisé (compteurs
         # manuels, variantes, chaîne d'extraction, P1 → P4).
+        # « 4 pads setup » : seulement là où la case est offerte. Sa valeur
+        # passe telle quelle ; c'est `TemplateService.generate` qui pose les
+        # quatre pads, ou dit pourquoi la colonie habituelle a été bâtie.
+        if self._four_pads_offered() and getattr(self, "four_pads_var", None) is not None \
+                and self.four_pads_var.get():
+            opts["four_pads"] = True
         opts["output_per_hour"] = getattr(self, "output_per_hour", None)
         opts["factory_cap"] = target_factory_cap(
             {"product_name": self.product_var.get(),
@@ -4275,6 +4306,52 @@ class PIGeneratorApp:
              "layout": opts},
             variants_on=self._variants_on())
         return opts
+
+    def _four_pads_offered(self):
+        """La case « 4 pads setup » a-t-elle un sens pour ce panneau.
+
+        Seul le générateur à un étage importe chaque intrant et accepte un
+        nombre de pads ; le tableau des variantes pose sa propre colonie. Miroir
+        de `supportsFourPadsSetup`.
+        """
+        return supports_four_pads(self.chain_var.get(), variants=self._variants_on())
+
+    def _refresh_four_pads(self, config):
+        """Montre, grise et commente la case « 4 pads setup » pour cette config.
+
+        Existe parce qu'une case qu'on coche pour voir l'aperçu disparaître est
+        un piège : grisée avec la raison quand elle ne peut rien, et, cochée mais
+        plus possible, elle reste cochée et dit en orange ce qui a été bâti à la
+        place. Une chaîne qui ne l'offre pas la décoche, comme le web.
+        """
+        frame = getattr(self, "four_pads_frame", None)
+        if frame is None:
+            return
+        offered = self._four_pads_offered()
+        if not offered:
+            if self.four_pads_var.get():
+                self.four_pads_var.set(False)
+            self._four_pads_applied = False
+            if frame.winfo_manager():
+                frame.pack_forget()
+        else:
+            ticked = self.four_pads_var.get()
+            reason, applied = four_pads_status(config, ticked)
+            text, alert = four_pads_hint(ticked, reason)
+            self._four_pads_applied = applied
+            self.four_pads_hint.config(text=text,
+                                       fg=EVE["orange"] if alert else EVE["fg_dim"])
+            self.four_pads_chk.state(["disabled"] if not ticked and reason is not None
+                                     else ["!disabled"])
+            if not frame.winfo_manager():
+                frame.pack(fill=tk.X, padx=8, pady=(4, 0), before=self.manual_chk)
+        # Le nombre de pads appartient à la case tant qu'elle est vraiment
+        # appliquée : la case des pads se grise et le dit.
+        box = self.manual_boxes.get("launch_pads")
+        label = self.manual_labels.get("launch_pads")
+        if box is not None and label is not None:
+            box.state(["disabled"] if self._four_pads_applied else ["!disabled"])
+            label.config(text="4 pads" if self._four_pads_applied else "Pads")
 
     def _variants_on(self):
         """« Ways to build this » est-il en jeu : sa fenêtre ouverte, ou une de
@@ -4728,6 +4805,11 @@ class PIGeneratorApp:
                 # La note des pads dit déjà pourquoi, et quoi faire.
                 if rc.field == "factories" and clamp_note:
                     continue
+                # Le « 4 pads setup » décide du nombre de pads tant qu'il est
+                # vraiment appliqué ; quand il ne rentre pas, le nombre saisi
+                # est ce qui se bâtit, et il est vérifié.
+                if rc.field == "launch_pads" and self._four_pads_applied:
+                    continue
                 if rc.field == "extractors" and chain == "P0 → P2 (Extraction)":
                     why = " — one per raw material dug, see haul in"
                 elif rc.actual < rc.requested:
@@ -5100,11 +5182,19 @@ class PIGeneratorApp:
                 # standard affichée sans explication ressemblerait à un bouton
                 # sans effet.
                 layout = config["layout"]
-                standard = self._template_service.generate(
-                    {**config, "layout": {**layout, "shape": STANDARD}})
-                self.current_preview, self._shape_note = apply_shape(
-                    standard, layout.get("shape", STANDARD))
-                self._available_shapes = available_shapes(standard)
+                if layout.get("four_pads"):
+                    # Le « 4 pads setup » répond d'un bloc : la colonie à
+                    # quatre pads sur la forme ou en standard, sinon la colonie
+                    # habituelle, la note qui le dit, et les formes jugées sur
+                    # la colonie vraiment bâtie (`availableLayoutShapes`).
+                    (self.current_preview, self._shape_note,
+                     self._available_shapes) = four_pads_preview(config)
+                else:
+                    standard = self._template_service.generate(
+                        {**config, "layout": {**layout, "shape": STANDARD}})
+                    self.current_preview, self._shape_note = apply_shape(
+                        standard, layout.get("shape", STANDARD))
+                    self._available_shapes = available_shapes(standard)
             # Une colonie qui ne tient pas ne laisse rien à dessiner au panneau ; autant
             # dire quel compteur a fait exploser le budget plutôt que de rester vide.
             if self.current_preview is None:
@@ -5113,6 +5203,7 @@ class PIGeneratorApp:
             _debug(f"_update_bom - preview failed: {exc}")
             self.current_preview = None
             self._available_shapes = (STANDARD,)
+        self._refresh_four_pads(config)
         # Mesuré une seule fois par redessin : le panneau ⑥ et les blocs de BOM en
         # dessous lisent tous les deux ceci, et parcourir chaque pin deux fois par
         # frappe serait du gaspillage.
@@ -5991,7 +6082,25 @@ class PIGeneratorApp:
         # dessins pour un seul retour du scanner.
         self._update_bom()
 
-    def _open_plan_stage(self, stage, plan_draft):
+    def _open_plan_group(self, stage, group, plan_draft):
+        """« Open in Build » d'une ligne du Planner, pour le groupe qu'elle porte.
+
+        Un groupe auto-généré s'ouvre comme avant, panneau entier, avec sa
+        propre chaîne et son type de planète. Une colonie du joueur — de la
+        bibliothèque ou collée — n'a pas de panneau derrière elle : elle s'ouvre
+        telle qu'elle a été comptée, par `_open_external_template`, qui demande
+        d'abord quoi faire d'un travail non enregistré. Miroir de
+        `openPlanStage` dans l'outil web (2026-11-19), porté le 2026-11-30.
+        """
+        if group.source == "live":
+            config = builder_config_for_group(stage, group, plan_draft)
+            if config is not None:
+                self._open_plan_stage(stage, plan_draft, config)
+            return
+        if group.template is not None:
+            self._open_external_template(group.template, f"{group.name} from the plan")
+
+    def _open_plan_stage(self, stage, plan_draft, config=None):
         """« Open in Build » d'une ligne du Planner : la planète que le plan a
         comptée, sur Build.
 
@@ -6003,7 +6112,8 @@ class PIGeneratorApp:
         l'aperçu du panneau. Miroir de `openPlanStage` dans l'outil web
         (2026-11-06).
         """
-        config = builder_config_for_stage(stage, plan_draft)
+        if config is None:
+            config = builder_config_for_stage(stage, plan_draft)
         product, chain, planet = (config["product_name"], config["chain_name"],
                                   config["planet_type"])
         self._filling_panel = True
@@ -6393,6 +6503,10 @@ class PIGeneratorApp:
         config = self._current_config()
         if config["chain_name"] != MIXED_CHAIN:
             return
+        # Le planificateur P2 mixte pose sa propre colonie : le « 4 pads setup »
+        # ne s'y applique pas, comme `mixedP2Enabled` l'éteint dans l'outil web.
+        config = {**config, "layout": {key: value for key, value in config["layout"].items()
+                                       if key != "four_pads"}}
         base = self._template_service.generate(config)
         if base is None:
             reason = self._template_service.why_not(config)
