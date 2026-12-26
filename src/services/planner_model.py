@@ -126,6 +126,20 @@ class PlanGroup:
 
 
 @dataclass(frozen=True)
+class NearbySettings:
+    """Où chercher les planètes du plan, quand le joueur le demande.
+
+    `jumps` vaut NaN tant que la case ne contient pas un nombre.
+    `high_sec_only` : le parcours ne passe que par des portes high-sec, jamais
+    à travers du low-sec.
+    """
+    enabled: bool = False
+    system_name: str = ""
+    jumps: float = 3
+    high_sec_only: bool = False
+
+
+@dataclass(frozen=True)
 class PlannerDraft:
     """Tout ce que l'écran Planner règle.
 
@@ -135,7 +149,9 @@ class PlannerDraft:
     qu'un P4 retiré puis remis retrouve sa route ; `route_for_draft` le relit
     contre les produits du moment. `planet_choices` : le type de planète choisi
     pour une étape, par `stage_key`. `groups` : les groupes d'une ligne, par
-    produit ; une ligne absente prend la colonie auto-générée.
+    produit ; une ligne absente prend la colonie auto-générée. `nearby` : lu
+    par `planet_placement` seulement, qui nomme des planètes et n'en compte
+    jamais.
     """
     targets: tuple = ()
     via: tuple = ("P1",)
@@ -145,6 +161,7 @@ class PlannerDraft:
     planets_per_character: int = 6
     planet_choices: dict = field(default_factory=dict)
     groups: dict = field(default_factory=dict)
+    nearby: NearbySettings = NearbySettings()
 
 
 @dataclass(frozen=True)
@@ -441,21 +458,23 @@ def _planet_types_for(chain_name, product_name):
     return tuple(PLANET_TYPES)
 
 
-def builder_config_for(product_name, chain_name, planet_type, draft):
+def builder_config_for(product_name, chain_name, planet_type, draft,
+                       radius_km=PLANNER_RADIUS_KM):
     """La config complète du panneau de Build qui construit la colonie d'une étape.
 
     Existe pour que le Planner et Build ne puissent pas diverger : le plan
     compte la colonie de cette config, et « Open in Build » pose ce même
     panneau. Complète plutôt qu'un correctif de quelques champs, pour qu'un
     réglage laissé dans Build (compteurs manuels, forme, stockage, débit) ne
-    change pas la colonie ouverte. Miroir de `builderDraftFor`.
+    change pas la colonie ouverte. `radius_km` : celui d'une planète nommée, ou
+    les 5 000 km sur lesquels le plan compte. Miroir de `builderDraftFor`.
     """
     return {
         "product_name": product_name,
         "chain_name": chain_name,
         "planet_type": planet_type,
         "cc_level": draft.command_center_level,
-        "planet_diameter": PLANNER_RADIUS_KM * 2.0,
+        "planet_diameter": radius_km * 2.0,
         "use_sf": False,
         "layout": {"yield_per_head": draft.yield_per_head,
                    "collection_hours": DEFAULT_COLLECTION_HOURS,
@@ -617,6 +636,18 @@ def _add_rates(total, rates):
         total[name] = total.get(name, 0) + per_hour
 
 
+def colony_output(analysis, product_name):
+    """Ce qu'une colonie exporte vraiment d'un produit, par heure.
+
+    Existe parce que des têtes qui ne nourrissent pas toutes les usines ne
+    donnent qu'une part du débit nominal, et que le plan et le choix des
+    planètes doivent comparer le même chiffre. Miroir de `colonyOutput`.
+    """
+    demand = analysis.get("p0_demand_h", 0)
+    fed = min(1, analysis.get("p0_supply_h", 0) / demand) if demand > _EPSILON else 1
+    return analysis["exports"].get(product_name, 0) * fed
+
+
 def _group_rates(group, analysis, product_name, fixed_planets, remaining):
     """Les débits d'un groupe : au plein régime pour un compte fixe, au prorata
     du besoin pour celui qui prend le reste.
@@ -626,11 +657,7 @@ def _group_rates(group, analysis, product_name, fixed_planets, remaining):
     """
     makes_nothing = (f"This colony makes no {product_name}." if group.source == "live"
                      else f"This template makes no {product_name}.")
-    # Des têtes qui ne nourrissent pas toutes les usines : la colonie ne fait
-    # que la part que le sol lui donne.
-    demand = analysis.get("p0_demand_h", 0)
-    fed = min(1, analysis.get("p0_supply_h", 0) / demand) if demand > _EPSILON else 1
-    per_planet = analysis["exports"].get(product_name, 0) * fed
+    per_planet = colony_output(analysis, product_name)
     if per_planet <= _EPSILON:
         # Un gabarit du joueur garde sa colonie : il peut la rouvrir pour voir
         # pourquoi elle ne convient pas.
@@ -644,7 +671,7 @@ def _group_rates(group, analysis, product_name, fixed_planets, remaining):
     planets = (fixed_planets if fixed_planets is not None
                else max(1, math.ceil(planets_exact - _EPSILON)))
     # Un extracteur affamé montre son propre manque comme un « import » de P0
-    # que personne ne transporte : il est déjà compté dans `fed`.
+    # que personne ne transporte : `colony_output` l'a déjà compté.
     imports_per_planet = {name: per_hour for name, per_hour in analysis["imports"].items()
                           if NAME_TO_TIER.get(name) != "P0"}
     surplus_per_planet = {name: per_hour for name, per_hour in analysis["exports"].items()
@@ -717,11 +744,6 @@ def _chain_for_analysis(template, analysis):
 def _analysis_options(yield_per_head):
     """Les options d'analyse au rendement du plan, ou celles par défaut."""
     return {} if yield_per_head is None else {"yield_per_head": yield_per_head}
-
-
-def template_product(template, yield_per_head=None):
-    """Le produit principal d'un gabarit, ou None. Miroir de `templateProduct`."""
-    return _primary_export(analyze_template(template, _analysis_options(yield_per_head)))
 
 
 def template_chain(template, yield_per_head=None):
@@ -1008,5 +1030,10 @@ def with_target(draft, index, target):
 
 
 def with_planet(draft, stage, planet_type):
-    """Le brouillon qui retient le type de planète choisi pour une étape."""
-    return replace(draft, planet_choices={**draft.planet_choices, stage.key: planet_type})
+    """Le brouillon qui retient le type de planète choisi pour une étape, ou
+    qui l'oublie (None).
+    """
+    choices = {**draft.planet_choices, stage.key: planet_type}
+    if planet_type is None:
+        del choices[stage.key]
+    return replace(draft, planet_choices=choices)

@@ -29,7 +29,6 @@ import tkinter.font as tkfont
 import colorsys
 import copy
 import json
-import math
 import os
 import re
 import sys
@@ -58,7 +57,6 @@ if __name__ == "__main__":
 
 from src.debug_log import _debug
 from src.pi_data import (
-    BUILD_COLLECTION_INTERVALS,
     CHAINS,
     COMMODITY_SIZE,
     DEFAULT_COLLECTION_HOURS,
@@ -74,9 +72,8 @@ from src.pi_data import (
     RECIPES_P1_P2,
     STRUCTURE_IDS,
 )
-from src.services.colony_model import (MIN_SEPARATION, EditError, ParseError,
-                                       add_factory, crowded_pins, parse_colony,
-                                       remove_factory, template_shape_error)
+from src.services.colony_model import (EditError, ParseError, parse_colony,
+                                       template_shape_error)
 from src.services.history import MAX_ENTRIES, History
 from src.services.mixed_p2 import (MIXED_CHAIN, MixedP2Error,
                                    generate_mixed_p2_template,
@@ -86,7 +83,8 @@ from src.services.variants import enumerate_recipe_variants
 from src.services.build_output import (OutputTargetView, js_number, output_choices,
                                        output_hint, output_target_view,
                                        target_factory_cap)
-from src.services.planner_model import (PLANNER_RADIUS_KM, builder_config_for_group,
+from src.services.planet_placement import builder_config_for_planet
+from src.services.planner_model import (builder_config_for_group,
                                         builder_config_for_stage,
                                         create_default_planner_draft)
 from src.ui.planner_screen import PlannerScreen
@@ -103,11 +101,9 @@ from src.services.template_doctor import (ESTIMATED_HINT, budget_note, crowded_n
 SHAPE_BY_MENU = {label: key for key, label in SHAPE_MENU.items()}
 from src.services.scout_universe import PLANET_TYPE_NAMES, load_universe
 from src.services.template_describe import describe as describe_template
-from src.services.library_cards import (card_for, chain_of, matches,
-                                        structure_breakdown)
+from src.services.library_cards import card_for, chain_of, matches
 from src.services.sourcing import IMPORT, imported_names, material_legs
 from src.services.template_service import (
-    BASE_SPACING,
     CONFIGURABLE_CHAINS,
     MAX_ARM_LEN,
     MAX_ARM_LEN_HARD,
@@ -118,13 +114,11 @@ from src.services.template_service import (
     extractors_label,
     factories_label,
     factories_per_unit,
-    factory_balance,
     factory_clamp_note,
     factory_coverage,
     factory_coverage_note,
     intermediate_rows,
     route_rows,
-    is_balanced,
     observed_counts,
     rejected_counts,
     supports_arm_length,
@@ -136,8 +130,7 @@ from src.services.template_service import (
 from src.services.eve_time import eve_clock_text
 from src.ui.more_tools import (BUG_REPORT_URL, COPYRIGHT_LINES,
                                MY_TOOLS, RECOMMENDED_TOOLS, TERMS_SECTIONS)
-from src.ui.screens import (DESKTOP_RAIL, DESKTOP_SCREENS, RAIL_ITEMS,
-                            RAIL_SCREENS, SCREEN_MODE_LABELS)
+from src.ui.screens import DESKTOP_RAIL
 from src.ui.map_render import draw_map
 from src.ui.scout_panel import build_scout
 from src.ui.stage_view import StageView
@@ -1717,7 +1710,6 @@ class PIGeneratorApp:
             pass
 
         try:
-            base_dir = get_base_path()
             # `ico.ico` n'a jamais existé : le fichier livré s'appelle
             # future.ico, et c'est aussi celui que build.spec donne à l'exe.
             # L'appel étant sous try/except, la fenêtre portait en silence
@@ -1806,6 +1798,8 @@ class PIGeneratorApp:
         style.map("TRadiobutton", background=[("active", EVE["bg_card"])])
         style.configure("TCheckbutton",    background=EVE["bg_deep"], foreground=EVE["fg"], font=("Segoe UI", _fs(10)))
         style.map("TCheckbutton", background=[("active", EVE["bg_card"])])
+        # Sur une carte, le fond sombre de TCheckbutton dessinait un rectangle.
+        style.configure("Card.TCheckbutton", background=EVE["bg_card"])
 
     def _build_ui(self):
         """Construit la barre de titre et le panneau de configuration principal."""
@@ -2610,53 +2604,6 @@ class PIGeneratorApp:
         # de cartes héritait de la hauteur d'un panneau vide.
         self._schedule_fit()
 
-    def _open_json_window(self):
-        """Ouvre la fenêtre JSON : faire entrer et sortir la colonie, en texte brut.
-
-        L'outil n'avait pas cet endroit : `Copy JSON` vivait sur la fenêtre de
-        résultat et le collage sur la bibliothèque, donc les deux moitiés d'un
-        même aller-retour se trouvaient à deux endroits sans rapport.
-
-        Une fenêtre plutôt qu'un écran, comme la bibliothèque et le scanner :
-        on la pose à côté de la planète, on colle, on regarde le résultat.
-        """
-        existing = getattr(self, "_json_window", None)
-        if existing is not None and existing.winfo_exists():
-            existing.lift()
-            self._populate_json_window()
-            return
-
-        win = tk.Toplevel(self.root)
-        self._json_window = win
-        win.overrideredirect(True)
-        win.attributes("-topmost", True)
-        try:
-            win.attributes("-alpha", self.alpha)
-        except Exception:
-            pass
-        win.configure(bg=EVE["bg_deep"])
-        apply_window_border(win)
-        cfg = _load_window_config()
-        win.geometry(cfg.get("json_geometry", "720x560"))
-        win.minsize(420, 320)
-
-        def close_json():
-            """Ferme la fenêtre JSON en retenant sa géométrie.
-
-            Oublie `_json_window` : le prochain appel en ouvrira une neuve au
-            lieu de chercher à relever celle-ci.
-            """
-            _update_window_config("json_geometry", win.geometry())
-            self._json_window = None
-            win.destroy()
-
-        self._build_title_bar(win, "Template JSON", close_json)
-        self._add_resize_handles(win)
-        self._build_json_body(win)
-        self._populate_json_window()
-        win.lift()
-        win.focus_force()
-
     def _build_json_body(self, parent):
         """L'espace JSON : ce qui entre à gauche, ce qui sort à droite.
 
@@ -2863,16 +2810,6 @@ class PIGeneratorApp:
             return
         self._json_status.set(f"Opening {os.path.basename(path)} on the Build stage.")
         self._open_external_template(template, os.path.basename(path))
-
-    def _populate_json_window(self):
-        """Recharge le texte depuis la colonie ouverte, à l'ouverture de la fenêtre.
-
-        À l'ouverture plutôt qu'en continu : c'est un instantané qu'on copie, et
-        le réécrire pendant qu'on y sélectionne du texte serait hostile.
-        """
-        if getattr(self, "_json_window", None) is None:
-            return
-        self._populate_json_text()
 
     def _rebuild_ui(self):
         """Détruit et reconstruit toute l'UI (utilisé lors d'un changement de thème)."""
@@ -5362,8 +5299,6 @@ class PIGeneratorApp:
                      + rows["surplus"])
             gap = _px(10)
             tier_w = digits.measure("[P0]")
-            hour_w = max([digits.measure(f"{_num(f.per_hour)}/h") for f in every]
-                         + [digits.measure("000/h")])
             trip_w = max([digits.measure(_num(f.per_hour * trip_h)) for f in every]
                          + [digits.measure("0,000")])
 
@@ -5579,21 +5514,7 @@ class PIGeneratorApp:
                                    "P4 production requires a Barren or Temperate planet.")
             return
 
-        # l'UI collecte un rayon ; la génération de template veut un diamètre
-        try:
-            diameter = float(self.diameter_var.get()) * 2.0
-        except ValueError:
-            diameter = 10000.0
-
-        config = {
-            "product_name": product,
-            "chain_name": chain,
-            "planet_type": planet,
-            "cc_level": cc_level,
-            "planet_diameter": diameter,
-            "use_sf": self.sf_var.get(),
-            "layout": self._layout_options(),
-        }
+        config = self._current_config()
         template = self._template_service.generate(config)
         if template is None:
             # Un compteur manuel hors budget échoue exactement comme un CC trop petit :
@@ -6095,18 +6016,20 @@ class PIGeneratorApp:
         # dessins pour un seul retour du scanner.
         self._update_bom()
 
-    def _open_plan_group(self, stage, group, plan_draft):
+    def _open_plan_group(self, stage, group, plan_draft, planet=None):
         """« Open in Build » d'une ligne du Planner, pour le groupe qu'elle porte.
 
         Un groupe auto-généré s'ouvre comme avant, panneau entier, avec sa
         propre chaîne et son type de planète. Une colonie du joueur — de la
         bibliothèque ou collée — n'a pas de panneau derrière elle : elle s'ouvre
         telle qu'elle a été comptée, par `_open_external_template`, qui demande
-        d'abord quoi faire d'un travail non enregistré. Miroir de
-        `openPlanStage` dans l'outil web (2026-11-19), porté le 2026-11-30.
+        d'abord quoi faire d'un travail non enregistré. `planet` : une planète
+        nommée par le Planner, dont la colonie s'ouvre à son type et à son rayon.
+        Miroir de `openPlanStage` dans l'outil web (2026-11-19 et 2026-12-12).
         """
         if group.source == "live":
-            config = builder_config_for_group(stage, group, plan_draft)
+            config = (builder_config_for_group(stage, group, plan_draft) if planet is None
+                      else builder_config_for_planet(stage, group, plan_draft, planet))
             if config is not None:
                 self._open_plan_stage(stage, plan_draft, config)
             return
@@ -6140,7 +6063,7 @@ class PIGeneratorApp:
             self._set_chain(chain)
             self._on_chain_changed()
             self._set_planet(planet)
-            self.diameter_var.set(str(PLANNER_RADIUS_KM))
+            self.diameter_var.set(js_number(config["planet_diameter"] / 2))
             self.cc_var.set(config["cc_level"])
             self._refresh_cc_buttons()
             layout = config["layout"]

@@ -44,9 +44,6 @@ LETTERS = "letters"
 
 # L'ordre des boutons du panneau, rangée par rangée.
 SHAPES = (STANDARD, HASHTAG, STAR, GRID, PLUS, DIAMOND, RING, SPIRAL, LETTERS)
-SHAPE_LABELS = {STANDARD: "Standard", HASHTAG: "#", STAR: "Star", GRID: "Grid",
-                PLUS: "Plus +", DIAMOND: "Diamond", RING: "Ring", SPIRAL: "Spiral",
-                LETTERS: "PI"}
 SHAPE_NAMES = {STANDARD: "standard", HASHTAG: "#", STAR: "star", GRID: "grid",
                PLUS: "plus", DIAMOND: "diamond", RING: "ring", SPIRAL: "spiral",
                LETTERS: "PI letters"}

@@ -208,7 +208,7 @@ Work down the numbered panels:
        list keeps showing it as "9/h (asked)" and an orange
        line says what was built instead:
 
-         "Asked for 9/h — built 6/h, the most a level-4
+         "Asked for 9/h — built 6/h, the most a level-3
           command centre fits here."
          "Asked for 9/h — built 10/h: Coolant comes in
           steps of 5/h."
@@ -447,6 +447,12 @@ What it does depends on the chain:
     geometry is fixed. The bar reads CHECK AGAINST instead
     of COLLECT EVERY: the interval judges the colony, and a
     title promising to collect would be a lie.
+
+    P1 → P3 gives up one launch pad when that seats one more
+    production set, so it always makes the most your command
+    center and planet allow. Fewer pads fill up sooner: to
+    trade the set back for time between trips, pick a lower
+    rate in Output per hour and the pad comes back.
 
 The trip figures everywhere — the drop-off panel, the bill
 of materials — are computed for the interval you picked, or
@@ -862,6 +868,43 @@ WHAT TO MAKE
     Customs tax (%)        your customs offices' rate
     Planets per character  how many planets one character
                            holds, for the character count
+
+WHERE TO BUILD
+
+  Tick "Find planets near a start system" and the plan also
+  names a real planet for every colony it counts.
+
+    Start system     type two letters and pick a name;
+                     it starts on the Scout's last search
+    Jumps            0 to 10, how far out to look
+    High-sec only    never leaves high-sec on the way
+
+  The line under them says how it went, e.g. how many
+  colonies found a planet, in how many systems, and how
+  far the last one is. When some have none, it says how
+  many jumps would be enough.
+
+  The planets are listed under each row of the plan, the
+  nearest first:
+
+    Dodixie VI   Temperate · 4,670 km · 0.87 · start system
+
+  Copy JSON and Open in Build beside a planet give the
+  colony for THAT planet: its type and its real radius.
+
+  The Planet column now offers "Any nearby type", which
+  takes the nearest planet of any type that can hold the
+  colony. Pick a type to accept only that one.
+
+  How planets are shared out: extraction colonies each get
+  a planet of their own before two share one, since they
+  would drain the same ground; factories share freely.
+  "Shared by 3 characters" means three of your characters
+  each put a colony there, as one character can only have
+  one per planet.
+
+  How rich a planet is, is not in the game's public data.
+  Scan it in game before you settle.
 
 READING THE PLAN
 
@@ -1503,7 +1546,7 @@ There is no "Output per hour" under the command center
     myself has a Factories number, and not while WAYS TO
     BUILD THIS is open or one of its rows is on the planet.
 
-"Asked for 9/h — built 6/h, the most a level-4 command
+"Asked for 9/h — built 6/h, the most a level-3 command
  centre fits here."
   — The command center cannot fit the sets that rate takes.
     Raise its level, pick a lower rate, or keep what was
@@ -1531,6 +1574,22 @@ The Planner says 0.13 planets needed, and 1 to build
   — Planets needed is the exact ratio; Build rounds each
     kind up to whole planets. That one planet makes more
     than the plan needs, and the rest is spare.
+
+"... have no planet within 2 jumps of ..."
+  — There are not enough planets of the right types that
+    close. The line says how many jumps would be enough;
+    raise Jumps, untick High-sec only, or put the row on
+    "Any nearby type". A system without stargates only
+    has its own planets.
+
+"Makes 9/h here, not the 12/h the plan counts"
+  — That planet is too big: longer links cost more CPU and
+    power, so fewer factories fit. No smaller one was free
+    within your jumps. Look further, or build one more.
+
+"Planets are only named for plans of up to 500"
+  — The plan is still counted in full; it is only too big
+    to name every planet. Lower the units per hour.
 
 My library colony is not in a Planner row's Template menu
   — The menu only offers colonies that run the chain of the

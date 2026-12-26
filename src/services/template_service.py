@@ -24,8 +24,6 @@ from src.pi_data import (
     MAX_EXTRACTOR_HEADS,
     NAME_TO_ID,
     NAME_TO_TIER,
-    P1_TO_P0,
-    PLANET_RESOURCES,
     PLANET_TYPES,
     RECIPES_P0_P1,
     RECIPES_P1_P2,
@@ -1613,7 +1611,6 @@ def _gen_extraction_template(product_name, planet_type, cc_level, diameter, opti
             lon = 0.0 if num_ecu == 1 else (-1 if i % 2 == 0 else 1) * ((i // 2) + 1) * 2 * sp
             pins.append(_make_pin(ecu_lat, lon, ecu_type, schematic_id=p0_tid, heads=num_heads))
             ecu_pins.append(len(pins))
-        ecu_1b = ecu_pins[0]
 
         parent = {}
         left_chain  = [first_bif_1b + i for i in range(main_count) if i % 2 == 0]
@@ -2212,7 +2209,8 @@ def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter, option
     Véritable chaîne d'usine à deux étages P1→P2→P3.
     Les AIFs de l'étage 1 convertissent les intrants P1 en intermédiaires P2.
     Les AIFs de l'étage 2 convertissent ces P2 en produit P3 final.
-    Utilise 4 Launch Pads pour les produits à deux P2 en entrée, 3 pour ceux à trois.
+    Utilise 4 Launch Pads pour les produits à deux P2 en entrée, 3 pour ceux à trois,
+    et un de moins quand ça fait tenir un jeu de production de plus.
 
     `options` ne sert qu'à `factory_cap` (*Output per hour*) : la géométrie
     reste la sienne, aucun compteur manuel n'y a de sens.
@@ -2257,35 +2255,35 @@ def _gen_p1_to_p3_template(product_name, planet_type, cc_level, diameter, option
         # forme de chaînes simples qui s'étendent à gauche/droite autant qu'il faut.
         p2_caps = [2 * MAX_ARM_LEN, 2 * MAX_ARM_LEN, 2 * MAX_ARM_LEN]
         p3_cap  = 2 * MAX_ARM_LEN
-        num_lps = 4 if num_p2 == 2 else 3
-        best_n_p3 = 0
-        for n in range(1, 20):
-            n_each = [n * r for r in p2_ratios]
-            if (any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap
-                    or n > set_cap):
-                break
-            n_aif = n + sum(n_each)
-            est_links = (num_lps - 1) + n_aif + (1 if num_lps == 4 else 0)
-            if _try_budget(num_lps, n_aif, 0, est_links, cc_level, diameter)[0]:
-                best_n_p3 = n
-            else:
-                break
 
-        if best_n_p3 == 0:
-            num_lps -= 1
+        def _best_sets(pads):
+            """Le plus grand nombre de jeux que ce nombre de pads laisse tenir."""
+            best = 0
             for n in range(1, 20):
                 n_each = [n * r for r in p2_ratios]
                 if (any(x > p2_caps[i] for i, x in enumerate(n_each)) or n > p3_cap
                         or n > set_cap):
                     break
                 n_aif = n + sum(n_each)
-                est_links = (num_lps - 1) + n_aif
-                if _try_budget(num_lps, n_aif, 0, est_links, cc_level, diameter)[0]:
-                    best_n_p3 = n
-                else:
+                # Un arbre : un lien par usine, et un par pad après le premier.
+                if not _try_budget(pads, n_aif, 0, pads - 1 + n_aif, cc_level, diameter)[0]:
                     break
-            if best_n_p3 == 0:
-                return None
+                best = n
+            return best
+
+        # Un pad de moins, seulement s'il fait tenir un jeu de plus. Jusqu'au
+        # 2026-12-26 on ne l'essayait que si *rien* ne tenait avec tous les pads :
+        # au CC3, une petite planète s'arrêtait à 4 pads et 3/h, quand la même
+        # colonie sur une plus grande sortait 6/h avec 3 pads. À jeux égaux le pad
+        # reste, parce qu'il espace les voyages. Miroir de `generateP1ToP3`.
+        num_lps = 4 if num_p2 == 2 else 3
+        best_n_p3 = _best_sets(num_lps)
+        fewer_pads = _best_sets(num_lps - 1)
+        if fewer_pads > best_n_p3:
+            num_lps -= 1
+            best_n_p3 = fewer_pads
+        if best_n_p3 == 0:
+            return None
 
         n_p3 = best_n_p3
         n_p2_each = [n_p3 * r for r in p2_ratios]

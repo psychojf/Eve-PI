@@ -59,7 +59,7 @@ The window has a rail down the left with five destinations: **Build** (the setti
 
 ### Planning a production target
 
-- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes in **one section per chain**, highest tier first, down to the extraction planets — each section with its **Total**. Every row says what it makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals across the top for planets, factory planets, extraction planets and characters, at your planets per character
+- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes in **one section per chain**, highest tier first, down to the extraction planets — each section with its **Total**. Every row says what it makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals across the top for planets, factory planets, extraction planets and characters, at your planets per character. *Where to build* names a real planet near your start system for every colony, each with its own template at its real radius
 - **Every planet is a real colony** — By default each row is the colony Build generates for it, at your Command Center level and yield on a 5,000 km planet, so no count is an estimate of some other layout. **Copy JSON** puts its template on the clipboard; **Open in Build** puts that very colony on the planet. The plan stays where you left it on the way back
 - **Your own colonies in the plan** — A row's **Template** menu offers *Auto-generated*, the colonies of your library that run that row's chain and make its product, and *Paste JSON…*. A pasted colony is read as it lands: it says what one planet of it makes per hour, or it is refused out loud — unreadable JSON, a colony that makes something else, or one of another chain, with the *How* route that would take it. The plan then counts that colony as it is, and Open in Build opens it untouched
 - **Said out loud** — What a planet imports comes from planets of its own on the tier below, a by-product nothing uses is shown on its row (*"Also makes 15 Oxides/h that nothing in this plan uses."*), and a P2 that no planet type can extract on its own is made from P1, with a note saying why
@@ -83,6 +83,8 @@ The window has a rail down the left with five destinations: **Build** (the setti
 |---|---|
 | ![The Planner: the planets a production target takes, one section per chain](18.png) | ![The Planner's extraction section, one row per P1](19.png) |
 | **Planner** — 12 P4/h on *Extraction → P1 → P4*: 242 planets, 41 characters and the customs tax, then one section per chain with its total, the `P1 → P4` factory planets first | **Extraction planets** — the `P0 → P1` section: one row per P1, each on a planet type whose ground holds its raw material |
+| ![Where to build: a start system, a jump range and the planets found](24.png) | ![The planets named under each row of the plan](25.png) |
+| **Where to build** — a start system, a jump range and *High-sec only*: here 28 colonies find a planet at most 1 jump from Dodixie | **A planet for every colony** — its type, radius, security and distance under each row, with *Copy JSON* and *Open in Build* for that very planet |
 | ![A Planner row with a pasted colony, and one using a library colony](23.png) | ![The Planner on Extraction → P2 → P4, with its notes](20.png) |
 | **A row's own template** — *Paste JSON…* opens a box under the Broadcast Node row and reads the colony as it lands; the row under it already counts a colony from the library | **Another route** — *Extraction → P2 → P4*: a P2 no planet can extract on its own is made from P1, and the plan says so |
 | ![A Planner planet opened on Build](21.png) | ![A P2→P3 Robotics colony on four launch pads](22.png) |
@@ -125,7 +127,9 @@ starts from the numbers you control and builds the colony those imply:
   Center fits unless you ask for a rate; then it holds the whole production
   sets that rate takes, one top-tier factory with its feeders per set, still
   stopped by the Command Center. A `P1→P3` Camera Drones colony at 9/h is three
-  sets: 15 factories, and 240/h of each P1 to haul in.
+  sets: 15 factories, and 240/h of each P1 to haul in. Left to itself, `P1→P3`
+  gives up a launch pad when that seats one more set; a lower rate brings the pad
+  back, and with it the time between trips.
 - **4 pads setup** (optional, on `P1→P2`, `P2→P3` and `P3→P4`). The colony is
   generated on four launch pads, and shortcut links let every pad reach every
   factory within EVE's 7-structure route limit and the budget. When that does
@@ -299,6 +303,15 @@ the same product. Pick a library colony or paste one, and the row counts that
 colony exactly as it is — its own output per planet, its own planet type — while
 *Auto-generated* gives the row back to the generator.
 
+Tick **Find planets near a start system** under *Where to build* and every colony of
+the plan also gets a real planet: the nearest one of a type that can hold it, within
+the jumps you allow, *High-sec only* if you want. Each is listed under its row with
+its type, radius, security and distance, and its *Copy JSON* and *Open in Build* use
+that type and that radius. Extraction colonies spread over different planets before
+they share one, factories share freely, and a planet never takes more colonies than
+the plan has characters. When the area is too small, the panel says how many jumps
+would be enough. It reads the same offline snapshot as the Scout.
+
 | Route, for 3 Broadcast Node + 3 Integrity Response Drones + 6 Self-Harmonizing Power Core per hour | Planets | Extraction planets | Characters at 6 each |
 |---|---|---|---|
 | Extraction → P1 → P4 | 242 | 218 | 41 |
@@ -404,6 +417,7 @@ PI/
 │   │   ├── output_target.py     # Output per hour: what a factory makes, the sets a rate takes
 │   │   ├── build_output.py      # The Output per hour list on Build, and its notes
 │   │   ├── planner_model.py     # The Planner: the planets a target takes, chain by chain
+│   │   ├── planet_placement.py  # The Planner: a nearby planet for every colony
 │   │   ├── customs_tax.py       # Customs tax on the game's fixed value per tier
 │   │   ├── template_describe.py # Reads a colony back into panel settings
 │   │   ├── library_cards.py     # What a library card shows about a template
@@ -423,6 +437,7 @@ PI/
 │       ├── stage_view.py        # The open colony and everything that acts on it
 │       ├── map_render.py        # The board: the colony drawn on its planet
 │       ├── planner_screen.py    # The Planner screen: one section per chain
+│       ├── system_suggest.py    # System name suggestions, Scout and Planner
 │       ├── scout_panel.py       # The Proximity Scout panel, window or screen
 │       ├── screens.py           # The rail's destinations and their order
 │       ├── more_tools.py        # The MORE TOOLS window

@@ -64,10 +64,14 @@ a = Analysis(
         'src.services.sourcing', 'src.services.eve_time',
         'src.services.storage_suggestion', 'src.services.layout_shapes',
         'src.services.route_limits', 'src.services.template_doctor',
+        # Output per hour et le Planner (portage de l'outil web, 2026-11-06).
+        'src.services.output_target', 'src.services.build_output',
+        'src.services.customs_tax', 'src.services.planner_model',
+        'src.services.planet_placement',
         # Les écrans et panneaux flottants.
         'src.ui.screens', 'src.ui.factory_timer', 'src.ui.stage_notice',
         'src.ui.collect_bar', 'src.ui.stage_view', 'src.ui.map_render',
-        'src.ui.scout_panel',
+        'src.ui.scout_panel', 'src.ui.planner_screen', 'src.ui.system_suggest',
     ],
     hookspath=[],
     hooksconfig={},

@@ -13,42 +13,6 @@ décision sur l'outil plutôt que sur la colonie. Le bureau n'a jamais eu cette
 séparation, et ne la gagne pas ici.
 """
 
-# L'ordre du rail. « planner » après Build depuis le 2026-11-06, comme
-# `APP_SCREENS` dans l'outil web.
-RAIL_SCREENS = ("build", "planner", "library", "scout", "json", "setup")
-
-# (nom, libellé du rail, ce que l'écran sert à faire)
-#
-# Le libellé parlé n'est pas décoratif : c'est ce que dit l'infobulle, pour que
-# le rail se lise au survol comme il se lit à l'œil.
-RAIL_ITEMS = (
-    ("build",   "Build",   "Build a colony"),
-    ("planner", "Planner", "Plan the planets a production target takes"),
-    ("library", "Library", "Browse saved templates"),
-    ("scout",   "Scout",   "Find planets near a system"),
-    ("json",    "JSON",    "Inspect and edit raw JSON"),
-    ("setup",   "Setup",   "Application settings"),
-)
-
-# Ce que la bannière dit de l'écran, à côté de la marque.
-#
-# Elle disait « Create / Edit template » partout, ce qui était vrai de Build et
-# de nulle part ailleurs : la bibliothèque liste ce qu'on a enregistré, JSON
-# fait entrer et sortir la colonie de l'outil. Une étiquette figée qui décrit un
-# écran est un ornement qui ment sur les quatre autres.
-#
-# None pour la bibliothèque, volontairement : une liste n'a pas besoin de verbe,
-# et le compte à côté de son propre titre dit déjà ce qui est à l'écran.
-SCREEN_MODE_LABELS = {
-    "build": "Create / Edit template",
-    "planner": "Plan planets and templates",
-    "library": None,
-    "scout": "Find planets",
-    "json": "Import / Export",
-    "setup": "Preferences",
-}
-
-
 # ── Le rail du bureau ────────────────────────────────────────
 # Il diffère de celui du webtool sur deux points, et les deux sont délibérés.
 #
@@ -82,6 +46,3 @@ DESKTOP_RAIL = (
     ("scout",   "Proximity Scout",  "Find planets near a system",    False),
     ("json",    "JSON",             "Import and export raw JSON",    True),
 )
-
-# Les écrans que le rail peut afficher, dans l'ordre.
-DESKTOP_SCREENS = tuple(name for name, _, _, is_screen in DESKTOP_RAIL if is_screen)

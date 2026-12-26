@@ -8,6 +8,9 @@ sorte, sur quel type de planète, et la colonie de chacune — à copier pour EV
 ou à ouvrir dans Build. Aucun prix et aucun appel réseau : la taxe de douane se
 calcule sur les valeurs fixes du jeu.
 
+Depuis le 2026-12-25, *Where to build* nomme une planète proche d'un système de
+départ pour chaque colonie (`planet_placement.py`, outil web du 2026-12-12).
+
 Le brouillon vit sur l'application (`app._planner_draft`) et non ici, pour
 qu'un plan survive à l'aller-retour vers Build et à la reconstruction de
 l'interface quand la taille du texte change.
@@ -15,17 +18,22 @@ l'interface quand la taille du texte change.
 import json
 import math
 import tkinter as tk
+from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
 from tkinter import ttk
 
-from src.services.customs_tax import customs_tax_per_hour
 from src.pi_data import PLANET_TYPES
+from src.services.customs_tax import customs_tax_per_hour
+from src.services.planet_placement import (NearbyView, colony_for_planet, jumps_problem,
+                                           missing_text, nearby_planets, row_key)
 from src.services.planner_model import (PLANNER_RADIUS_KM, GroupSource, PlanGroupDraft,
                                         PlanTarget, build_plan, makes_per_hour,
                                         plannable_products, route_choices,
                                         row_template_problem, target_problem,
                                         tax_rate_problem, with_groups, with_planet,
                                         with_target, yield_problem)
+from src.services.scout_universe import MAX_JUMPS, MIN_JUMPS, jump_count
+from src.ui.system_suggest import SystemSuggestions
 
 # Le mois du tableur : 365 jours × 24 h ÷ 12.
 HOURS_PER_MONTH = 730
@@ -42,6 +50,9 @@ _AUTO_GENERATED = "Auto-generated"
 _LIBRARY_PREFIX = "Library: "
 _PASTED_PREFIX = "Pasted: "
 _PASTE_CHOICE = "Paste JSON…"
+# Avec un départ, un type que personne n'a choisi n'est pas « Barren » : c'est
+# celui de la planète trouvée, et la liste doit le dire.
+_ANY_TYPE = "Any nearby type"
 # Le nom d'une colonie collée : son commentaire de jeu, raccourci.
 _PASTED_NAME_LENGTH = 60
 _PLANET_NAMES = {planet_id: name for name, planet_id in PLANET_TYPES.items()}
@@ -151,8 +162,8 @@ class PlannerScreen:
 
     Le formulaire ne se reconstruit que quand une ligne de produit s'ajoute ou
     s'en va — reconstruire une case pendant qu'on y tape lui volerait le
-    curseur. Le plan, lui, se redessine en entier à chaque changement, après
-    un court délai.
+    curseur. Le plan, lui, se remet à jour à chaque changement, après un court
+    délai, en gardant ses widgets d'un rendu à l'autre (`_keep`).
     """
 
     def __init__(self, app, parent):
@@ -163,6 +174,12 @@ class PlannerScreen:
         self._status = ""
         # La ligne dont la boîte de collage est ouverte, par `stage.key`.
         self._pasting = None
+        # Les planètes du dernier plan affiché.
+        self._nearby = NearbyView("")
+        # Les widgets du plan, gardés d'un rendu à l'autre (voir `_keep`).
+        self._kept = {}
+        self._live = set()
+        self._renders = 0
         self._labels, self._names = _product_choices()
         self._build()
         self.refresh_now()
@@ -214,7 +231,7 @@ class PlannerScreen:
         viewport.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         body = tk.Frame(viewport, bg=EVE["bg_deep"])
         window_id = viewport.create_window((0, 0), window=body, anchor="nw")
-        self.viewport, self.body, self._bar = viewport, body, bar
+        self.host, self.viewport, self.body, self._bar = host, viewport, body, bar
 
         def _fit(_event=None):
             """Recalcule la zone défilable ; la barre n'apparaît que si elle sert."""
@@ -256,59 +273,108 @@ class PlannerScreen:
         self._button(card, "Add a product", self._add_target).pack(
             anchor=tk.W, pady=(_px(6), _px(10)), ipadx=_px(8), ipady=_px(3))
         self._build_settings(card)
+        self._build_nearby(self._card(body, "WHERE TO BUILD"))
 
         self.results = tk.Frame(body, bg=EVE["bg_deep"])
         self.results.pack(fill=tk.BOTH, expand=True, pady=(_px(10), 0))
         self._render_targets()
 
-    def _card(self, parent, title):
+    def _keep(self, parent, key, make):
+        """Le widget de ce nom sous `parent` : celui du rendu précédent, sinon un
+        neuf. Sans nom (`key` None), toujours un neuf.
+
+        Existe parce que le plan se redessine à chaque frappe et que créer un
+        widget coûte 2 à 3 ms à Windows : tout refaire figeait l'écran 0,7 s sur
+        un plan de P4. `refresh_now` détruit ce que le rendu n'a pas redemandé.
+        """
+        if key is None:
+            return make()
+        path = f"{parent}|{key}"
+        widget = self._kept.get(path)
+        if widget is None:
+            widget = self._kept[path] = make()
+        self._live.add(path)
+        return widget
+
+    @staticmethod
+    def _pack(widget, **options):
+        """Empile un widget gardé à la suite des autres : sans `in_`, Tk le
+        laisserait à la place qu'il avait au rendu précédent.
+        """
+        widget.pack(in_=widget.master, **options)
+        return widget
+
+    def _frame(self, parent, key, bg_key="bg_card", border=None):
+        """Un cadre, bordé de la couleur `border` si elle est donnée."""
+        EVE = _pi().EVE
+        frame = self._keep(parent, key, lambda: tk.Frame(parent))
+        frame.config(bg=EVE[bg_key], highlightthickness=1 if border else 0,
+                     highlightbackground=EVE[border or bg_key])
+        return frame
+
+    def _card(self, parent, title, key=None):
         """Une carte titrée, aux couleurs des cartes de l'écran JSON ; renvoie son intérieur."""
-        PI = _pi()
-        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
-        outer = tk.Frame(parent, bg=EVE["bg_card"], highlightthickness=1,
-                         highlightbackground=EVE["border"])
-        outer.pack(fill=tk.X, pady=(0, _px(10)))
-        inner = tk.Frame(outer, bg=EVE["bg_card"])
-        inner.pack(fill=tk.BOTH, expand=True, padx=_px(14), pady=_px(10))
-        tk.Label(inner, text=title, bg=EVE["bg_card"], fg=EVE["accent_text"],
-                 font=("Segoe UI", _fs(8), "bold"), anchor=tk.W).pack(
-                     fill=tk.X, pady=(0, _px(8)))
+        _px = _pi()._px
+        outer = self._pack(self._frame(parent, key, border="border"),
+                           fill=tk.X, pady=(0, _px(10)))
+        inner = self._pack(self._frame(outer, key and "inner"),
+                           fill=tk.BOTH, expand=True, padx=_px(14), pady=_px(10))
+        self._pack(self._label(inner, title, fg_key="accent_text", size=8, bold=True,
+                               key=key and "title"), fill=tk.X, pady=(0, _px(8)))
         return inner
 
-    def _button(self, parent, text, command, state=tk.NORMAL):
-        """Un bouton plat aux couleurs du thème, celui des cartes de l'écran JSON."""
+    def _button(self, parent, text, command, state=tk.NORMAL, key=None):
+        """Un bouton plat aux couleurs du thème, celui des cartes de l'écran JSON.
+
+        `command` passe par un attribut : redonnée à Tk à chaque rendu, chaque
+        fonction y resterait enregistrée jusqu'à la destruction du bouton.
+        """
         PI = _pi()
         EVE, _fs = PI.EVE, PI._fs
-        return tk.Button(parent, text=text, font=("Segoe UI", _fs(9)),
-                         bg=EVE["bg_input"], fg=EVE["fg_bright"],
-                         activebackground=EVE["border_hi"],
-                         activeforeground=EVE["fg_bright"],
-                         disabledforeground=EVE["fg_dim"], relief=tk.FLAT,
-                         cursor="hand2", command=command, state=state)
 
-    def _label(self, parent, text, fg_key="fg", size=9, bold=False, wrap=None, bg_key="bg_card"):
+        def make():
+            """Le bouton neuf, qui appelle toujours la dernière `command`."""
+            button = tk.Button(parent, relief=tk.FLAT, cursor="hand2")
+            button.config(command=lambda: button.action())
+            return button
+
+        button = self._keep(parent, key, make)
+        button.action = command
+        button.config(text=text, font=("Segoe UI", _fs(9)), bg=EVE["bg_input"],
+                      fg=EVE["fg_bright"], activebackground=EVE["border_hi"],
+                      activeforeground=EVE["fg_bright"], disabledforeground=EVE["fg_dim"],
+                      state=state)
+        return button
+
+    def _label(self, parent, text, fg_key="fg", size=9, bold=False, wrap=0, bg_key="bg_card",
+               family="Segoe UI", anchor=tk.W, key=None):
         """Un libellé aux couleurs du thème ; `wrap` en pixels déjà mis à l'échelle."""
         PI = _pi()
         EVE, _fs = PI.EVE, PI._fs
-        font = ("Segoe UI", _fs(size), "bold") if bold else ("Segoe UI", _fs(size))
-        options = dict(text=text, bg=EVE[bg_key], fg=EVE[fg_key], font=font,
-                       anchor=tk.W, justify=tk.LEFT)
-        if wrap:
-            options["wraplength"] = wrap
-        return tk.Label(parent, **options)
+        label = self._keep(parent, key, lambda: tk.Label(parent))
+        label.config(text=text, bg=EVE[bg_key], fg=EVE[fg_key], anchor=anchor,
+                     justify=tk.LEFT, wraplength=wrap,
+                     font=(family, _fs(size), "bold") if bold else (family, _fs(size)))
+        return label
 
-    def _combo(self, parent, values, width, command):
+    def _combo(self, parent, values, width, command, key=None):
         """Une liste déroulante en lecture seule dont la molette fait défiler la page.
 
         Une `ttk.Combobox` change de valeur sous la molette : dans une page qui
         défile, la survoler en descendant changerait le type de planète d'une
         étape. La molette est donc détournée vers la page, avant la classe.
+        `command` passe par un attribut, comme pour `_button`.
         """
-        PI = _pi()
-        combo = ttk.Combobox(parent, values=values, state="readonly", width=width,
-                             font=("Segoe UI", PI._fs(9)))
-        combo.bind("<<ComboboxSelected>>", lambda _e: command(combo.get()))
-        combo.bind("<MouseWheel>", self._wheel_break)
+        def make():
+            """La liste neuve, qui appelle toujours la dernière `command`."""
+            combo = ttk.Combobox(parent, state="readonly", font=("Segoe UI", _pi()._fs(9)))
+            combo.bind("<<ComboboxSelected>>", lambda _e: combo.action(combo.get()))
+            combo.bind("<MouseWheel>", self._wheel_break)
+            return combo
+
+        combo = self._keep(parent, key, make)
+        combo.action = command
+        combo.config(values=values, width=width)
         return combo
 
     def _entry(self, parent, value, width, command):
@@ -435,14 +501,12 @@ class PlannerScreen:
 
     def _add_target(self):
         """Une ligne de plus, sans produit, à 1/h : celle d'un Planner neuf."""
-        from dataclasses import replace
         draft = self.draft
         self._set_draft(replace(draft, targets=draft.targets + (PlanTarget(None, 1),)),
                         rebuild_targets=True, delay=False)
 
     def _remove_target(self, index):
         """Retire une ligne ; la dernière reste, faute de quoi rien ne se planifie."""
-        from dataclasses import replace
         draft = self.draft
         if len(draft.targets) <= 1:
             return
@@ -451,7 +515,6 @@ class PlannerScreen:
 
     def _pick_route(self, label):
         """La route choisie dans « How », retenue par ses niveaux."""
-        from dataclasses import replace
         for route in route_choices(self.draft):
             if route.label == label:
                 self._set_draft(replace(self.draft, via=route.via), delay=False)
@@ -459,7 +522,6 @@ class PlannerScreen:
 
     def _pick_level(self, label):
         """Le niveau du command center de chaque colonie du plan."""
-        from dataclasses import replace
         try:
             level = int(label.split()[-1])
         except (ValueError, IndexError):
@@ -468,21 +530,18 @@ class PlannerScreen:
 
     def _type_yield(self, text):
         """Le rendement par tête, lu à chaque frappe."""
-        from dataclasses import replace
         self.app._planner_draft = replace(self.draft, yield_per_head=number_from(text))
         self._sync_setting_notes()
         self._schedule_refresh()
 
     def _type_tax(self, text):
         """Le taux de douane, lu à chaque frappe."""
-        from dataclasses import replace
         self.app._planner_draft = replace(self.draft, tax_rate_percent=number_from(text))
         self._sync_setting_notes()
         self._schedule_refresh()
 
     def _pick_per_character(self, label):
         """Combien de planètes un personnage tient."""
-        from dataclasses import replace
         try:
             count = int(label)
         except ValueError:
@@ -506,10 +565,123 @@ class PlannerScreen:
             self.tax_note.config(text=tax)
             self.tax_note.pack(anchor=tk.W, pady=(_px(2), 0))
 
+    # ── Où bâtir ────────────────────────────────────────────────────────
+
+    def _build_nearby(self, card):
+        """La case, le système de départ et la distance.
+
+        Existe pour l'idée de JF : donner son système une fois et voir où bâtir
+        tout le plan. Le reste de la carte ne s'affiche que la case cochée, et
+        l'univers ne se lit qu'à ce moment-là. Miroir de `NearbyPanel`.
+        """
+        PI = _pi()
+        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
+        near = self.draft.nearby
+        self.nearby_on = tk.BooleanVar(value=near.enabled)
+        ttk.Checkbutton(card, text="Find planets near a start system", style="Card.TCheckbutton",
+                        variable=self.nearby_on, command=self._toggle_nearby).pack(anchor=tk.W)
+
+        self.nearby_box = tk.Frame(card, bg=EVE["bg_card"])
+        row = tk.Frame(self.nearby_box, bg=EVE["bg_card"])
+        row.pack(fill=tk.X, pady=(_px(6), 0))
+
+        cell = tk.Frame(row, bg=EVE["bg_card"])
+        cell.pack(side=tk.LEFT, padx=(0, _px(18)))
+        self._label(cell, "Start system", fg_key="fg_dim").pack(anchor=tk.W)
+        self.system_var = tk.StringVar(value=near.system_name)
+        self.system_entry = tk.Entry(
+            cell, textvariable=self.system_var, width=20, bg=EVE["bg_input"],
+            fg=EVE["fg_bright"], insertbackground=EVE["accent"], relief=tk.FLAT,
+            font=("Segoe UI", _fs(10)))
+        self.system_entry.pack(anchor=tk.W, pady=(_px(2), 0))
+        self.suggestions = SystemSuggestions(
+            self.system_entry, self.system_var, self.host, self._suggest_systems,
+            on_pick=lambda _name: self._search(delay=False))
+        self.system_entry.bind("<KeyRelease>", lambda _e: self._search(), add="+")
+        self.system_entry.bind("<Return>", lambda _e: (self.suggestions.hide(),
+                                                       self.refresh_now()))
+
+        cell = tk.Frame(row, bg=EVE["bg_card"])
+        cell.pack(side=tk.LEFT, padx=(0, _px(18)))
+        self._label(cell, "Jumps", fg_key="fg_dim").pack(anchor=tk.W)
+        self.jumps_combo = self._combo(
+            cell, [str(jumps) for jumps in range(MIN_JUMPS, MAX_JUMPS + 1)], 4,
+            lambda _value: self._search(delay=False))
+        self.jumps_combo.set(shown(near.jumps))
+        self.jumps_combo.pack(anchor=tk.W, pady=(_px(2), 0))
+
+        self.high_sec_var = tk.BooleanVar(value=near.high_sec_only)
+        ttk.Checkbutton(row, text="High-sec only", style="Card.TCheckbutton",
+                        variable=self.high_sec_var,
+                        command=lambda: self._search(delay=False)).pack(
+                            side=tk.LEFT, anchor=tk.S)
+
+        self.nearby_status = self._label(self.nearby_box, "", wrap=_px(1100))
+        self.nearby_status.pack(fill=tk.X, pady=(_px(6), 0))
+        self._label(self.nearby_box, "The nearest planets that can hold each colony. How rich "
+                                     "they are is not in the game's public data: check in game "
+                                     "before you settle.",
+                    fg_key="fg_dim", size=8, wrap=_px(1100)).pack(fill=tk.X, pady=(_px(2), 0))
+        if near.enabled:
+            self.nearby_box.pack(fill=tk.X)
+
+    def _suggest_systems(self, query):
+        """Les noms à proposer sous la case ; aucun si l'univers ne s'ouvre pas."""
+        universe = _pi()._offline_universe()
+        return [] if universe is None else universe.suggest(query)
+
+    def _toggle_nearby(self):
+        """Ouvre ou ferme la recherche. À la première ouverture, le départ est
+        celui de la dernière recherche du Scout.
+        """
+        near = replace(self.draft.nearby, enabled=self.nearby_on.get())
+        if near.enabled:
+            if not near.system_name:
+                config = _pi()._load_window_config()
+                near = replace(near, system_name=config.get("scanner_last_system", "Jita"),
+                               jumps=config.get("scanner_last_jumps", 3))
+                self.system_var.set(near.system_name)
+                self.jumps_combo.set(shown(near.jumps))
+            self.nearby_box.pack(fill=tk.X)
+        else:
+            self.suggestions.hide()
+            self.nearby_box.pack_forget()
+        self._set_draft(replace(self.draft, nearby=near), delay=False)
+
+    def _search(self, delay=True):
+        """Relit la carte. Un départ qui existe devient aussi celui du Scout, pour
+        ne pas retaper son système d'un écran à l'autre.
+        """
+        old = self.draft.nearby
+        near = replace(old, system_name=self.system_var.get(),
+                       jumps=number_from(self.jumps_combo.get()),
+                       high_sec_only=self.high_sec_var.get())
+        if shown(near.jumps) == shown(old.jumps) and replace(near, jumps=old.jumps) == old:
+            return
+        self._set_draft(replace(self.draft, nearby=near), delay=delay)
+        PI = _pi()
+        universe = PI._offline_universe()
+        if (universe is not None and jumps_problem(near.jumps) is None
+                and universe.resolve(near.system_name) is not None):
+            PI._update_window_config("scanner_last_system", near.system_name.strip())
+            PI._update_window_config("scanner_last_jumps", int(near.jumps))
+
+    def _find_nearby(self, draft, plan):
+        """Les planètes du plan, et la phrase du panneau."""
+        if not draft.nearby.enabled:
+            return NearbyView("")
+        PI = _pi()
+        universe = PI._offline_universe()
+        view = (NearbyView("The local universe could not be opened. Restart the tool.", "error")
+                if universe is None else nearby_planets(universe, draft, plan))
+        color = {"error": "red_text", "warning": "orange"}.get(view.tone, "fg")
+        self.nearby_status.config(text=view.text, fg=PI.EVE[color])
+        return view
+
     # ── Le plan ─────────────────────────────────────────────────────────
 
     def refresh_now(self):
-        """Refait le plan du brouillon et redessine tout ce qui en dépend."""
+        """Refait le plan du brouillon et met à jour tout ce qui en dépend."""
         self._job = None
         try:
             if not self.results.winfo_exists():
@@ -520,9 +692,12 @@ class PlannerScreen:
         plan = build_plan(draft)
         self._plan = plan
         self._sync_routes(draft, plan)
-        for child in self.results.winfo_children():
-            child.destroy()
+        self._nearby = self._find_nearby(draft, plan)
+        self._live = set()
         self._render_plan(draft, plan)
+        for path in self._kept.keys() - self._live:
+            # Détruire un cadre emporte ses enfants ; les redétruire ne fait rien.
+            self._kept.pop(path).destroy()
 
     def _sync_routes(self, draft, plan):
         """La liste « How » : les routes du sommet du moment, celle du plan affichée."""
@@ -538,36 +713,35 @@ class PlannerScreen:
 
     def _render_plan(self, draft, plan):
         """Les problèmes, le résumé, les notes, puis une table par sorte de planète."""
-        PI = _pi()
-        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
+        _px = _pi()._px
         out = self.results
         wrap = _px(1100)
 
         if plan.problems:
-            box = tk.Frame(out, bg=EVE["bg_card"], highlightthickness=1,
-                           highlightbackground=EVE["orange"])
-            box.pack(fill=tk.X, pady=(0, _px(10)))
+            box = self._pack(self._frame(out, "problems", border="orange"),
+                             fill=tk.X, pady=(0, _px(10)))
             head = ("Nothing can be planned yet:" if not plan.stages
                     else "This plan is incomplete — these planets cannot be built:")
-            self._label(box, head, fg_key="orange", bold=True, wrap=wrap).pack(
-                fill=tk.X, padx=_px(12), pady=(_px(8), _px(2)))
-            for problem in plan.problems:
-                self._label(box, f"•  {problem}", fg_key="fg", wrap=wrap).pack(
-                    fill=tk.X, padx=_px(12))
-            tk.Frame(box, bg=EVE["bg_card"], height=_px(6)).pack()
+            self._pack(self._label(box, head, fg_key="orange", bold=True, wrap=wrap, key="head"),
+                       fill=tk.X, padx=_px(12), pady=(_px(8), _px(2)))
+            for index, problem in enumerate(plan.problems):
+                last = index == len(plan.problems) - 1
+                self._pack(self._label(box, f"•  {problem}", wrap=wrap, key=index),
+                           fill=tk.X, padx=_px(12), pady=(0, _px(6) if last else 0))
 
         if not plan.stages:
             if not plan.problems:
-                self._label(out, "Choose a product to see the planets it takes.",
-                            fg_key="fg_dim", bg_key="bg_deep").pack(fill=tk.X)
+                self._pack(self._label(out, "Choose a product to see the planets it takes.",
+                                       fg_key="fg_dim", bg_key="bg_deep", key="empty"),
+                           fill=tk.X)
             return
 
         tax_issue = tax_rate_problem(draft.tax_rate_percent)
         tax = (None if tax_issue is not None
                else customs_tax_per_hour(plan.exports, plan.imports, draft.tax_rate_percent))
-        stats = tk.Frame(out, bg=EVE["bg_deep"])
-        stats.pack(fill=tk.X, pady=(0, _px(8)))
-        for value, label in (
+        stats = self._pack(self._frame(out, "stats", bg_key="bg_deep"),
+                           fill=tk.X, pady=(0, _px(8)))
+        for index, (value, label) in enumerate((
                 (whole(plan.total_planets), "planets"),
                 (whole(plan.factory_planets), "factory planets"),
                 (whole(plan.extraction_planets), "extraction planets"),
@@ -576,30 +750,33 @@ class PlannerScreen:
                 ("—" if tax is None else f"{whole(tax.total_per_hour)} ISK",
                  "customs tax per hour"),
                 ("—" if tax is None else f"{whole(tax.total_per_hour * HOURS_PER_MONTH)} ISK",
-                 "customs tax per month")):
-            cell = tk.Frame(stats, bg=EVE["bg_card"], highlightthickness=1,
-                            highlightbackground=EVE["border"])
-            cell.pack(side=tk.LEFT, padx=(0, _px(8)), ipadx=_px(12), ipady=_px(4))
-            tk.Label(cell, text=value, bg=EVE["bg_card"], fg=EVE["fg_bright"],
-                     font=("Segoe UI", _fs(14), "bold")).pack(anchor=tk.W, padx=_px(10))
-            tk.Label(cell, text=label, bg=EVE["bg_card"], fg=EVE["fg_dim"],
-                     font=("Segoe UI", _fs(8))).pack(anchor=tk.W, padx=_px(10))
+                 "customs tax per month"))):
+            cell = self._pack(self._frame(stats, index, border="border"), side=tk.LEFT,
+                              padx=(0, _px(8)), ipadx=_px(12), ipady=_px(4))
+            self._pack(self._label(cell, value, fg_key="fg_bright", size=14, bold=True,
+                                   key="value"), anchor=tk.W, padx=_px(10))
+            self._pack(self._label(cell, label, fg_key="fg_dim", size=8, key="label"),
+                       anchor=tk.W, padx=_px(10))
+
+        def note(key, text, fg_key="fg_dim"):
+            """Une ligne de petit texte sous le résumé."""
+            return self._pack(self._label(out, text, fg_key=fg_key, size=8, wrap=wrap,
+                                          bg_key="bg_deep", key=key), fill=tk.X)
 
         if tax is not None:
-            self._label(out, f"Customs tax at {rate(draft.tax_rate_percent)}%: "
-                             f"{whole(tax.export_per_hour)} ISK/h on exports, "
-                             f"{whole(tax.import_per_hour)} ISK/h on imports, charged on "
-                             f"the game's fixed value per tier. A month is "
-                             f"{HOURS_PER_MONTH} hours.",
-                        fg_key="fg_dim", size=8, wrap=wrap, bg_key="bg_deep").pack(fill=tk.X)
-        self._label(out, f"Each planet is the colony Build generates at command centre "
-                         f"level {draft.command_center_level} on a "
-                         f"{PLANNER_RADIUS_KM:,} km planet. Planets needed are exact; the "
-                         f"count to build rounds each kind up.",
-                    fg_key="fg_dim", size=8, wrap=wrap, bg_key="bg_deep").pack(fill=tk.X)
-        self.status_label = self._label(out, self._status, fg_key="accent_text", size=8,
-                                        wrap=wrap, bg_key="bg_deep")
-        self.status_label.pack(fill=tk.X, pady=(_px(2), _px(8)))
+            note("tax", f"Customs tax at {rate(draft.tax_rate_percent)}%: "
+                        f"{whole(tax.export_per_hour)} ISK/h on exports, "
+                        f"{whole(tax.import_per_hour)} ISK/h on imports, charged on "
+                        f"the game's fixed value per tier. A month is "
+                        f"{HOURS_PER_MONTH} hours.")
+        note("how", f"Each planet is the colony Build generates at command centre "
+                    f"level {draft.command_center_level} on a "
+                    f"{PLANNER_RADIUS_KM:,} km planet. Planets needed are exact; the "
+                    f"count to build rounds each kind up."
+                    + ("" if self._nearby.placement is None else
+                       " Each planet named below has its own colony, at its real size."))
+        self.status_label = note("status", self._status, fg_key="accent_text")
+        self.status_label.pack(pady=(_px(2), _px(8)))
 
         # Une section par chaîne, dans l'ordre du plan (le niveau le plus haut
         # d'abord) : c'est la chaîne qui dit quels gabarits une ligne accepte.
@@ -632,25 +809,26 @@ class PlannerScreen:
         colonie de sa bibliothèque ou une colonie collée — toujours de la chaîne
         de la section. Miroir de `ChainSection` (outil web, 2026-11-19).
         """
-        PI = _pi()
-        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
-        card = self._card(parent, chain_name.upper())
-        table = tk.Frame(card, bg=EVE["bg_card"])
-        table.pack(fill=tk.X)
+        _px = _pi()._px
+        card = self._card(parent, chain_name.upper(), key=chain_name)
+        table = self._pack(self._frame(card, "table"), fill=tk.X)
         table.columnconfigure(0, weight=1)
         heads = ("Makes", "Planet", "Each planet", "Needed", "Planets needed", "Build",
                  "Template")
         for column, text in enumerate(heads):
-            tk.Label(table, text=text, bg=EVE["bg_card"], fg=EVE["fg_dim"],
-                     font=("Segoe UI", _fs(8), "bold"),
-                     anchor=tk.W if column < 2 or column == 6 else tk.E).grid(
-                         row=0, column=column, sticky="ew", padx=(0, _px(14)),
-                         pady=(0, _px(4)))
+            self._label(table, text, fg_key="fg_dim", size=8, bold=True, key=f"head{column}",
+                        anchor=tk.W if column < 2 or column == 6 else tk.E).grid(
+                            row=0, column=column, sticky="ew", padx=(0, _px(14)),
+                            pady=(0, _px(4)))
 
         row = 1
         for stage in stages:
-            self._stage_row(table, row, stage, draft, library)
+            places = self._places_of(stage)
+            self._stage_row(table, row, stage, draft, library, places)
             row += 1
+            if places is not None:
+                self._places_row(table, row, stage, places)
+                row += 1
             if self._pasting == stage.key:
                 self._paste_row(table, row, stage, draft)
                 row += 1
@@ -658,61 +836,172 @@ class PlannerScreen:
         built = [stage for stage in stages if stage.problem is None]
         exact = sum(stage.planets_exact for stage in built)
         build = sum(stage.planets for stage in built)
-        tk.Frame(table, bg=EVE["border"], height=1).grid(
-            row=row, column=0, columnspan=len(heads), sticky="ew", pady=(_px(4), _px(4)))
+        line = self._frame(table, "line", bg_key="border")
+        line.config(height=1)
+        line.grid(row=row, column=0, columnspan=len(heads), sticky="ew",
+                  pady=(_px(4), _px(4)))
         row += 1
-        self._label(table, "Total", fg_key="fg_bright", bold=True).grid(
+        self._label(table, "Total", fg_key="fg_bright", bold=True, key="total").grid(
             row=row, column=0, sticky="w", padx=(0, _px(14)))
-        for column, text, bold in ((4, fixed2(exact), False), (5, whole(build), True)):
-            tk.Label(table, text=text, bg=EVE["bg_card"],
-                     fg=EVE["fg_bright"] if bold else EVE["fg"],
-                     font=("Consolas", _fs(10), "bold") if bold else ("Consolas", _fs(10)),
-                     anchor=tk.E).grid(row=row, column=column, sticky="e",
-                                       padx=(0, _px(14)))
+        self._number(table, "total exact", fixed2(exact)).grid(
+            row=row, column=4, sticky="e", padx=(0, _px(14)))
+        self._number(table, "total build", whole(build), bold=True).grid(
+            row=row, column=5, sticky="e", padx=(0, _px(14)))
 
-    def _stage_row(self, table, row, stage, draft, library):
+    def _number(self, table, key, text, bold=False):
+        """Un nombre d'une table, aligné à droite."""
+        return self._label(table, text, fg_key="fg_bright" if bold else "fg", size=10,
+                           bold=bold, family="Consolas", anchor=tk.E, key=key)
+
+    def _places_of(self, stage):
+        """Les planètes trouvées pour cette ligne, ou None quand rien n'est cherché."""
+        placement = self._nearby.placement
+        if placement is None or not stage.groups:
+            return None
+        return placement.rows.get(row_key(stage, stage.groups[0]))
+
+    def _places_row(self, table, row, stage, places):
+        """Les planètes nommées d'une ligne, chacune avec sa colonie.
+
+        Existe parce que les colonies d'une même ligne peuvent tomber sur des
+        types et des tailles différents : le gabarit à copier est celui de la
+        planète, pas celui de la ligne. Un seul `Text` plutôt qu'un cadre et deux
+        boutons par planète : un grand plan en nomme 500. Miroir de
+        `PlacedPlanets`.
+        """
+        _px = _pi()._px
+        group = stage.groups[0]
+        live = group.source == "live"
+        box = self._keep(table, f"{stage.key}/places", lambda: self._places_box(table))
+        box.config(state=tk.NORMAL)
+        box.delete("1.0", tk.END)
+        box.actions = {}
+
+        lines = 0
+        for index, placed in enumerate(places.planets):
+            planet = placed.planet
+            if lines:
+                box.insert(tk.END, "\n")
+            lines += 1
+            if live:
+                for action, text in ((self._copy, "Copy JSON"), (self._open, "Open in Build")):
+                    tag = f"{text}{index}"
+                    box.insert(tk.END, text, ("link", tag), "    ")
+                    box.actions[tag] = (lambda act=action, p=planet, i=index:
+                                        self._mark_copied(box, i, act(stage, group, p)))
+            box.insert(tk.END, planet.name, "name")
+            if placed.colonies > 1:
+                box.insert(tk.END, f"  {placed.colonies} colonies", "count")
+            box.insert(tk.END, "  " + " · ".join((
+                planet.planet_type,
+                "—" if planet.radius_km is None else f"{int(planet.radius_km):,} km",
+                "—" if planet.security is None else f"{planet.security:.2f}",
+                "start system" if planet.jumps == 0 else jump_count(planet.jumps))))
+            if placed.shared_by > 1:
+                box.insert(tk.END, f"  Shared by {placed.shared_by} characters")
+            box.mark_set(f"end{index}", "end-1c")
+            box.mark_gravity(f"end{index}", tk.LEFT)
+            if placed.warning is not None:
+                box.insert(tk.END, f"\n    {placed.warning}", "warning")
+                lines += 1
+        if places.missing:
+            box.insert(tk.END, ("\n" if lines else "")
+                       + missing_text(places, int(self.draft.nearby.jumps)), "warning")
+            lines += 1
+        box.config(height=lines, state=tk.DISABLED)
+        box.grid(row=row, column=0, columnspan=7, sticky="ew", padx=(_px(12), 0),
+                 pady=(0, _px(8)))
+
+    def _places_box(self, table):
+        """La liste vide des planètes d'une ligne, ses couleurs et ses liens.
+
+        Un seul lien Tk pour toute la liste : l'étiquette sous le pointeur dit
+        quelle planète et quelle action (`box.actions`).
+        """
+        PI = _pi()
+        EVE, _fs = PI.EVE, PI._fs
+        box = tk.Text(table, bg=EVE["bg_card"], fg=EVE["fg_dim"], relief=tk.FLAT, bd=0,
+                      highlightthickness=0, font=("Segoe UI", _fs(9)), wrap=tk.NONE,
+                      cursor="arrow", takefocus=False)
+        box.tag_configure("name", foreground=EVE["fg_bright"],
+                          font=("Segoe UI", _fs(9), "bold"))
+        box.tag_configure("count", foreground=EVE["fg"])
+        box.tag_configure("warning", foreground=EVE["orange"])
+        box.tag_configure("problem", foreground=EVE["red_text"])
+        box.tag_configure("link", foreground=EVE["accent_text"], underline=True)
+        box.tag_bind("link", "<Enter>", lambda _e: box.config(cursor="hand2"))
+        box.tag_bind("link", "<Leave>", lambda _e: box.config(cursor="arrow"))
+
+        def click(event):
+            """Lance l'action du lien cliqué."""
+            for tag in box.tag_names(f"@{event.x},{event.y}"):
+                if tag in box.actions:
+                    box.actions[tag]()
+                    return
+
+        box.tag_bind("link", "<Button-1>", click)
+        box.bind("<MouseWheel>", self._wheel_break)
+        return box
+
+    @staticmethod
+    def _mark_copied(box, index, outcome):
+        """Écrit le résultat d'une copie sur la planète même : la liste est longue
+        et le message du haut de l'écran serait hors de vue.
+
+        `outcome` : « » une fois copié, la raison d'un échec, ou None pour un
+        clic qui n'est pas une copie.
+        """
+        if outcome is None:
+            return
+        box.config(state=tk.NORMAL)
+        previous = box.tag_ranges("outcome")
+        if previous:
+            box.delete(*previous)
+        box.insert(f"end{index}", f"  {outcome or 'Copied'}",
+                   ("outcome", "problem" if outcome else "count"))
+        box.config(state=tk.DISABLED)
+
+    def _stage_row(self, table, row, stage, draft, library, places):
         """Une ligne du plan : ce qu'elle fait, où, combien, et son gabarit.
 
         Le menu Template n'offre que les colonies de la bibliothèque qui tournent
         la chaîne de la ligne (`row_template_problem`) ; une colonie choisie puis
         supprimée de la bibliothèque reste nommée telle qu'elle est comptée.
         """
-        PI = _pi()
-        EVE, _fs, _px = PI.EVE, PI._fs, PI._px
+        _px = _pi()._px
         pady = (_px(3), _px(3))
         own = (draft.groups or {}).get(stage.product_name) or ()
         group = stage.groups[0] if stage.groups else None
         live = group is not None and group.source == "live"
 
-        makes = tk.Frame(table, bg=EVE["bg_card"])
+        makes = self._frame(table, f"{stage.key}/makes")
         makes.grid(row=row, column=0, sticky="nw", padx=(0, _px(14)), pady=pady)
-        self._label(makes, stage.product_name, fg_key="fg_bright", bold=True).pack(anchor=tk.W)
-        if stage.note:
-            self._label(makes, stage.note, fg_key="fg_dim", size=8, wrap=_px(360)).pack(
-                anchor=tk.W)
-        if stage.surplus_per_hour:
-            also = ", ".join(f"{rate(per_hour)} {name}/h"
-                             for name, per_hour in stage.surplus_per_hour.items())
-            self._label(makes, f"Also makes {also} that nothing in this plan uses.",
-                        fg_key="fg_dim", size=8, wrap=_px(360)).pack(anchor=tk.W)
-        if stage.problem:
-            self._label(makes, stage.problem, fg_key="red_text", size=8, wrap=_px(360)).pack(
-                anchor=tk.W)
-        elif group is not None and group.problem:
-            self._label(makes, group.problem, fg_key="red_text", size=8, wrap=_px(360)).pack(
-                anchor=tk.W)
+        self._pack(self._label(makes, stage.product_name, fg_key="fg_bright", bold=True,
+                               key="name"), anchor=tk.W)
+        also = ", ".join(f"{rate(per_hour)} {name}/h"
+                         for name, per_hour in stage.surplus_per_hour.items())
+        for key, text, fg_key in (
+                ("note", stage.note, "fg_dim"),
+                ("also", also and f"Also makes {also} that nothing in this plan uses.", "fg_dim"),
+                ("problem", stage.problem or (group and group.problem), "red_text")):
+            if text:
+                self._pack(self._label(makes, text, fg_key=fg_key, size=8, wrap=_px(360),
+                                       key=key), anchor=tk.W)
 
-        if live and not own:
-            planet = self._combo(table, list(stage.planet_types), 10,
-                                 lambda value, s=stage: self._pick_planet(s, value))
-            planet.set(stage.planet_type or "")
-        elif live:
-            planet = self._combo(table, list(group.planet_types), 10,
-                                 lambda value, s=stage: self._pick_group_planet(s, value))
-            planet.set(group.planet_type or "")
+        any_type = [_ANY_TYPE] if draft.nearby.enabled else []
+        if live:
+            if own:
+                types, pick = group.planet_types, self._pick_group_planet
+                unset = own[0].source.planet_type is None
+            else:
+                types, pick = stage.planet_types, self._pick_planet
+                unset = draft.planet_choices.get(stage.key) not in types
+            planet = self._combo(table, any_type + list(types), 15 if any_type else 10,
+                                 lambda value: pick(stage, value), key=f"{stage.key}/type")
+            planet.set(_ANY_TYPE if any_type and unset else group.planet_type or "")
         else:
             planet = self._label(table, (group.planet_type if group is not None else None)
-                                 or "Unknown planet", fg_key="fg")
+                                 or "Unknown planet", key=f"{stage.key}/own type")
         planet.grid(row=row, column=1, sticky="nw", padx=(0, _px(14)), pady=pady)
 
         ok = stage.problem is None
@@ -721,15 +1010,11 @@ class PlannerScreen:
                  f"{rate(stage.demand_per_hour)}/h",
                  fixed2(stage.planets_exact) if ok else "—",
                  whole(stage.planets) if ok else "—")
-        for offset, text in enumerate(cells):
-            bold = offset == 3
-            tk.Label(table, text=text, bg=EVE["bg_card"],
-                     fg=EVE["fg_bright"] if bold else EVE["fg"],
-                     font=("Consolas", _fs(10), "bold") if bold else ("Consolas", _fs(10)),
-                     anchor=tk.E).grid(row=row, column=2 + offset, sticky="ne",
-                                       padx=(0, _px(14)), pady=pady)
+        for column, text in enumerate(cells, start=2):
+            self._number(table, f"{stage.key}/{column}", text, bold=column == 5).grid(
+                row=row, column=column, sticky="ne", padx=(0, _px(14)), pady=pady)
 
-        cell = tk.Frame(table, bg=EVE["bg_card"])
+        cell = self._frame(table, f"{stage.key}/template")
         cell.grid(row=row, column=6, sticky="nw", pady=pady)
         fits = [(name, template) for name, template in library
                 if row_template_problem(template, stage, draft.yield_per_head) is None]
@@ -748,17 +1033,20 @@ class PlannerScreen:
         choices.extend(f"{_LIBRARY_PREFIX}{name}" for name, _t in fits)
         choices.append(_PASTE_CHOICE)
         menu = self._combo(cell, choices, 28,
-                           lambda value, s=stage, f=fits, c=current:
-                           self._pick_template(s, value, f, c))
+                           lambda value: self._pick_template(stage, value, fits, current),
+                           key="menu")
         menu.set(current)
-        menu.pack(anchor=tk.W)
-        actions = tk.Frame(cell, bg=EVE["bg_card"])
-        actions.pack(anchor=tk.W, pady=(_px(3), 0))
+        self._pack(menu, anchor=tk.W)
+        if live and places is not None and places.planets:
+            # Chaque planète a alors sa propre colonie, et ses propres boutons.
+            return
+        actions = self._pack(self._frame(cell, "actions"), anchor=tk.W, pady=(_px(3), 0))
         state = tk.NORMAL if group is not None and group.template is not None else tk.DISABLED
-        self._button(actions, "Copy JSON", lambda s=stage, g=group: self._copy(s, g),
-                     state=state).pack(side=tk.LEFT, ipadx=_px(6))
-        self._button(actions, "Open in Build", lambda s=stage, g=group: self._open(s, g),
-                     state=state).pack(side=tk.LEFT, padx=(_px(6), 0), ipadx=_px(6))
+        self._pack(self._button(actions, "Copy JSON", lambda: self._copy(stage, group),
+                                state=state, key="copy"), side=tk.LEFT, ipadx=_px(6))
+        self._pack(self._button(actions, "Open in Build", lambda: self._open(stage, group),
+                                state=state, key="open"),
+                   side=tk.LEFT, padx=(_px(6), 0), ipadx=_px(6))
 
     def _paste_row(self, table, row, stage, draft):
         """Une boîte où coller le JSON d'une colonie, lue à mesure qu'on colle.
@@ -770,7 +1058,9 @@ class PlannerScreen:
         """
         PI = _pi()
         EVE, _fs, _px = PI.EVE, PI._fs, PI._px
-        box = tk.Frame(table, bg=EVE["bg_card"])
+        # Neuve à chaque rendu : ce qu'elle lit dépend du plan du moment.
+        self._renders += 1
+        box = self._frame(table, f"paste{self._renders}")
         box.grid(row=row, column=0, columnspan=7, sticky="ew", pady=(0, _px(6)))
         self._label(box, f"Template JSON for {stage.product_name}", fg_key="fg_dim",
                     size=8).pack(anchor=tk.W)
@@ -865,6 +1155,7 @@ class PlannerScreen:
         if not own:
             return
         first = own[0]
+        planet_type = None if planet_type == _ANY_TYPE else planet_type
         self._set_row(stage, (PlanGroupDraft(id=first.id,
                                              source=GroupSource("live", planet_type=planet_type),
                                              planets=first.planets),) + tuple(own[1:]))
@@ -885,38 +1176,54 @@ class PlannerScreen:
         self.refresh_now()
 
     def _pick_planet(self, stage, planet_type):
-        """Le type de planète choisi pour une étape, retenu par sa clé."""
-        if planet_type not in stage.planet_types:
+        """Le type de planète choisi pour une étape, retenu par sa clé, ou oublié."""
+        if planet_type == _ANY_TYPE:
+            planet_type = None
+        elif planet_type not in stage.planet_types:
             return
         self._set_draft(with_planet(self.draft, stage, planet_type), delay=False)
 
-    def _copy(self, stage, group):
+    def _copy(self, stage, group, planet=None):
         """Copie le gabarit d'un groupe tel qu'EVE l'attend, en JSON compact.
 
         Existe pour donner la colonie en un clic, sans passer par Build. Même
         texte que le bouton Copy de l'écran JSON : les séparateurs par défaut de
         `json.dumps`, ceux qu'EVE relit. Un gabarit collé ou pris dans la
-        bibliothèque ressort tel qu'il a été compté.
+        bibliothèque ressort tel qu'il a été compté. Pour une planète nommée,
+        c'est la colonie de cette planète, à son type et à sa taille.
+
+        Rend la raison d'un échec, « » une fois le gabarit copié.
         """
-        if group is None or group.template is None:
-            return
-        root = self.app.root
-        root.clipboard_clear()
-        root.clipboard_append(json.dumps(group.template, default=str))
-        what = (f"({group.chain_name or stage.chain_name}, {group.planet_type or 'no planet'})"
-                if group.source == "live"
-                else f"({group.name}, {group.planet_type or 'unknown planet'})")
-        self._status = f"Copied the {stage.product_name} planet {what} as compact JSON."
+        template = (group.template if planet is None
+                    else colony_for_planet(stage, group, self.draft, planet))
+        problem = ""
+        if template is None:
+            problem = (f"Nothing to copy: this {stage.product_name} colony does not fit on "
+                       f"{'this planet' if planet is None else planet.name}.")
+            self._status = problem
+        else:
+            root = self.app.root
+            root.clipboard_clear()
+            root.clipboard_append(json.dumps(template, default=str))
+            chain = group.chain_name or stage.chain_name
+            if planet is not None:
+                what = f"({chain}, {planet.name}, {planet.planet_type})"
+            elif group.source == "live":
+                what = f"({chain}, {group.planet_type or 'no planet'})"
+            else:
+                what = f"({group.name}, {group.planet_type or 'unknown planet'})"
+            self._status = f"Copied the {stage.product_name} planet {what} as compact JSON."
         try:
             self.status_label.config(text=self._status)
         except (AttributeError, tk.TclError):
             pass
+        return problem
 
-    def _open(self, stage, group):
-        """La colonie de cette ligne, sur Build : celle que le plan a comptée."""
-        if group is None or group.template is None:
-            return
-        self.app._open_plan_group(stage, group, self.draft)
+    def _open(self, stage, group, planet=None):
+        """La colonie de cette ligne, sur Build : celle que le plan a comptée, ou
+        celle de cette planète nommée.
+        """
+        self.app._open_plan_group(stage, group, self.draft, planet)
 
     # ── La molette ──────────────────────────────────────────────────────
 

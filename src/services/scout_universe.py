@@ -11,9 +11,11 @@ Format du fichier (compact volontairement — 8 490 systèmes tiennent en 2,6 Mo
     systems: [ [id, nom, sécurité, [ids voisins], [[id, nom, typeId, rayon], …]], … ]
 """
 import json
+import math
 import os
 import sys
 from collections import deque
+from dataclasses import dataclass
 
 # Le fichier ne porte que des type ids ; le reste de l'outil parle en noms.
 PLANET_TYPE_NAMES = {
@@ -23,6 +25,11 @@ PLANET_TYPE_NAMES = {
 }
 
 UNIVERSE_FILENAME = "scout-universe.json"
+
+# Au-delà, le parcours couvrirait une bonne partie de la carte et la liste ne
+# servirait plus à rien.
+MIN_JUMPS = 0
+MAX_JUMPS = 10
 
 # Index dans un enregistrement système du fichier compact.
 _ID, _NAME, _SECURITY, _GATES, _PLANETS = range(5)
@@ -51,6 +58,39 @@ def default_universe_path():
     return os.path.join(_base_path(), "data", UNIVERSE_FILENAME)
 
 
+class ScoutError(Exception):
+    """Une erreur dont le message est écrit pour le joueur : l'écran l'affiche
+    telle quelle.
+    """
+
+
+@dataclass(frozen=True)
+class ScoutScan:
+    """Un parcours terminé : d'où il part, et chaque système atteint.
+
+    `systems` : {id système → sa fiche}, dans la forme de `system_entry`.
+    """
+    origin_id: int
+    origin_name: str
+    systems: dict
+
+
+def is_high_sec(security):
+    """Vrai pour un système high-sec, comme le jeu le décide.
+
+    Existe parce qu'EVE arrondit la sécurité à une décimale : 0.45 s'affiche
+    0.5 et CONCORD y répond. Lire la valeur brute du SDE, jamais celle à deux
+    décimales : quinze systèmes à 0.448 y passeraient à tort. L'arrondi est
+    écrit à la main, car `round` de Python enverrait 4,5 vers 4.
+    """
+    return security is not None and math.floor(security * 10 + 0.5) >= 5
+
+
+def jump_count(jumps):
+    """Un nombre de sauts, avec son pluriel."""
+    return f"{jumps} jump{'' if jumps == 1 else 's'}"
+
+
 class ScoutUniverse:
     """Un instantané du SDE, indexé pour être interrogé sans réseau."""
 
@@ -66,7 +106,9 @@ class ScoutUniverse:
         # 8 490 noms, donc le balayage linéaire des suggestions est gratuit.
         self._by_lower_name = {record[_NAME].lower(): record[_ID]
                                for record in systems}
-        self._names = [record[_NAME] for record in systems]
+        # En ordre alphabétique, comme l'outil web : l'ordre du fichier est
+        # celui des identifiants, et la liste proposée semblait mélangée.
+        self._names = sorted((record[_NAME] for record in systems), key=str.casefold)
 
     @classmethod
     def from_file(cls, path):
@@ -106,11 +148,20 @@ class ScoutUniverse:
                 break
         return (starts + contains)[:limit]
 
-    def reachable(self, start_id, jumps):
+    def has_gates(self, system_id):
+        """Vrai si des portes partent de ce système. Un trou de ver n'en a pas :
+        chercher plus loin n'y donnerait rien.
+        """
+        return bool(self._by_id[system_id][_GATES])
+
+    def reachable(self, start_id, jumps, high_sec_only=False):
         """Parcours en largeur du réseau de portes : {id système → nombre de sauts}.
 
         En largeur, donc le premier passage sur un système est bien la route la
-        plus courte — et chaque système n'est visité qu'une fois.
+        plus courte — et chaque système n'est visité qu'une fois. Avec
+        `high_sec_only`, le parcours ne traverse que des systèmes high-sec : une
+        poche high-sec derrière du low-sec n'est pas « proche » pour qui ne veut
+        pas y passer.
         """
         if start_id not in self._by_id:
             return {}
@@ -124,6 +175,8 @@ class ScoutUniverse:
             for neighbour in self._by_id[current][_GATES]:
                 if neighbour in distances or neighbour not in self._by_id:
                     continue
+                if high_sec_only and not is_high_sec(self._by_id[neighbour][_SECURITY]):
+                    continue
                 distances[neighbour] = depth + 1
                 queue.append(neighbour)
         return distances
@@ -135,7 +188,8 @@ class ScoutUniverse:
             return None
         return {
             "name": record[_NAME],
-            "security": round(record[_SECURITY], 2),
+            # « + 0.0 » : arrondi, -0.004 donne -0.0, qui s'affichait « -0.00 ».
+            "security": round(record[_SECURITY], 2) + 0.0,
             "jump_dist": jump_dist,
             "planets": [
                 {
@@ -152,6 +206,28 @@ class ScoutUniverse:
         """Tout ce qu'un scan de proximité renvoyait, sans une seule requête."""
         return {system_id: self.system_entry(system_id, hops)
                 for system_id, hops in self.reachable(start_id, jumps).items()}
+
+    def walk(self, system_name, jumps, high_sec_only=False):
+        """Le parcours que le Planner refait à chaque changement du plan.
+
+        Existe à part de `scan` parce que le Planner part d'un nom tapé, peut
+        rester en high-sec, et doit pouvoir dire pourquoi il ne cherche rien :
+        lève `ScoutError`, au message prêt à afficher. Miroir de `walkUniverse`.
+        """
+        name = (system_name or "").strip()
+        if not name:
+            raise ScoutError("Enter a system name first.")
+        start_id = self.resolve(name)
+        if start_id is None:
+            raise ScoutError(f'"{name}" was not found.')
+        origin = self._by_id[start_id]
+        if high_sec_only and not is_high_sec(origin[_SECURITY]):
+            raise ScoutError(f"{origin[_NAME]} is not a high-sec system. "
+                             "Untick High-sec only, or start somewhere else.")
+        reached = self.reachable(start_id, jumps, high_sec_only)
+        return ScoutScan(start_id, origin[_NAME],
+                         {system_id: self.system_entry(system_id, hops)
+                          for system_id, hops in reached.items()})
 
 
 _CACHED = None

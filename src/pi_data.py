@@ -217,10 +217,6 @@ PLANET_PI_PRIORITY = {
     ],
 }
 
-# Couleurs et pastilles des trois rangs de priorité
-_TIER_BADGE  = {1: "🥇", 2: "🥈", 3: "🥉"}
-_TIER_CLR_PI = {1: "#f5c842", 2: "#c0c0c0", 3: "#cd7f32"}   # or / argent / bronze
-
 STRUCTURE_IDS = {
     "Basic Industry Facility":    {"Barren": 2473, "Gas": 2492, "Ice": 2493, "Lava": 2469, "Oceanic": 2490, "Plasma": 2471, "Storm": 2483, "Temperate": 2481},
     "Advanced Industry Facility": {"Barren": 2474, "Gas": 2494, "Ice": 2491, "Lava": 2470, "Oceanic": 2485, "Plasma": 2472, "Storm": 2484, "Temperate": 2480},

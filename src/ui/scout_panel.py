@@ -16,6 +16,8 @@ import tkinter as tk
 import traceback
 from tkinter import ttk
 
+from src.ui.system_suggest import SystemSuggestions
+
 
 def _pi():
     """Le module PI, importé tard : c'est lui qui importe celui-ci."""
@@ -84,62 +86,19 @@ def build_scout(app, body, dialog_parent):
              fg=EVE["fg_dim"], font=("Segoe UI", _fs(9))).pack(side=tk.LEFT, padx=10)
 
     # ── Liste de complétion (posée sur body, pas sur top) ─────────
-    ac_frame = tk.Frame(body, bg=EVE["bg_card"],
-                        highlightbackground=EVE["accent"], highlightthickness=1)
-    ac_lb = tk.Listbox(ac_frame, bg=EVE["bg_input"], fg=EVE["fg_bright"],
-                       selectbackground=EVE["accent_dim"], selectforeground="white",
-                       font=("Segoe UI", _fs(10)), relief=tk.FLAT, height=6,
-                       activestyle="none", borderwidth=0)
-    ac_lb.pack(fill=tk.BOTH, expand=True)
-    ac_frame.place_forget()
+    def _suggest(query):
+        """Les systèmes à proposer pour ce début de nom.
 
-    def _show_ac():
-        """Positionne et affiche la liste déroulante d'autocomplétion sous le champ système."""
-        popup.update_idletasks()
-        ex = sys_entry.winfo_x() + top.winfo_x() + body.winfo_x()
-        ey = sys_entry.winfo_y() + top.winfo_y() + body.winfo_y() + sys_entry.winfo_height()
-        ac_frame.place(x=ex, y=ey, width=180)
-        ac_frame.lift()
-
-    def _hide_ac():
-        """Masque la liste déroulante d'autocomplétion."""
-        ac_frame.place_forget()
-
-    def _on_key(e=None):
-        """Filtre les systèmes correspondant à la saisie et met à jour la liste d'autocomplétion."""
-        q = sys_var.get().strip()
-        if len(q) < 2:
-            _hide_ac(); return
-        # L'instantané permet aussi la correspondance en milieu de nom, ce dont le
-        # vieux balayage par préfixe de la liste téléchargée était incapable :
-        # « anoo » trouve désormais Tanoo.
+        L'instantané trouve aussi un milieu de nom, ce dont le vieux balayage par
+        préfixe de la liste téléchargée était incapable : « anoo » trouve Tanoo.
+        """
         universe = _offline_universe()
         if universe is not None:
-            matches = universe.suggest(q, limit=10)
-        else:
-            matches = [n for n in PI._SYSTEM_NAMES_CACHE
-                       if n.upper().startswith(q.upper())][:10]
-        if not matches:
-            _hide_ac(); return
-        ac_lb.delete(0, tk.END)
-        for m in matches:
-            ac_lb.insert(tk.END, m)
-        _show_ac()
+            return universe.suggest(query)
+        return [n for n in PI._SYSTEM_NAMES_CACHE if n.upper().startswith(query.upper())][:10]
 
-    def _on_ac_pick(e=None):
-        """Insère le système sélectionné dans le champ et ferme l'autocomplétion."""
-        sel = ac_lb.curselection()
-        if sel:
-            sys_var.set(ac_lb.get(sel[0]))
-        _hide_ac()
-        sys_entry.focus_set()
-
-    sys_entry.bind("<KeyRelease>", _on_key)
-    sys_entry.bind("<Return>", lambda e: (_hide_ac(), do_scan()))
-    sys_entry.bind("<Escape>", lambda e: _hide_ac())
-    ac_lb.bind("<ButtonRelease-1>", _on_ac_pick)
-    ac_lb.bind("<Return>", _on_ac_pick)
-    ac_lb.bind("<Escape>", lambda e: (_hide_ac(), sys_entry.focus_set()))
+    suggestions = SystemSuggestions(sys_entry, sys_var, body, _suggest)
+    sys_entry.bind("<Return>", lambda _e: do_scan())
 
     # ── Habillage par type de planète ─────────────────────────────
     PLANET_COLORS = {
@@ -537,7 +496,7 @@ def build_scout(app, body, dialog_parent):
         if getattr(scan_btn, "_scanning", False):
             return
         scan_btn._scanning = True
-        _hide_ac()
+        suggestions.hide()
 
         sys_name = sys_var.get().strip()
         try:

@@ -791,6 +791,7 @@ def draw_map(app, canvas, template, view_state=None, chrome=True):
                 """
 
                 x, y = int(center[0]), int(center[1])
+
             event = _At
         _unfocus_now()
         _show_route_signals(i)
