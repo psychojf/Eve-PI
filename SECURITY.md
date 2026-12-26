@@ -6,7 +6,7 @@ If you discover a security issue, please report it privately and promptly.
 
 Preferred reporting options:
 - Submitting a GitHub Security Advisory if this repository has that feature enabled
-- Contacting the maintainer privately on the project's [Discord](https://discord.gg/zBkQ5rXWc), the same one the in-app Bug report button opens
+- Contacting the maintainer privately on the project's [Discord](https://discord.gg/CxFhD5Cxev), the same one the in-app Bug report button opens
 
 Do not include security-sensitive details in a public issue.
 

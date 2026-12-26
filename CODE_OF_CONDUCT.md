@@ -28,7 +28,7 @@ Project maintainers are responsible for clarifying and enforcing this code of co
 
 ## Reporting Guidelines
 
-If you are subject to or witness unacceptable behavior, please report it by contacting the project maintainer directly on the project's [Discord](https://discord.gg/zBkQ5rXWc).
+If you are subject to or witness unacceptable behavior, please report it by contacting the project maintainer directly on the project's [Discord](https://discord.gg/CxFhD5Cxev).
 
 All reports will be handled promptly and with discretion. Retaliation against anyone who reports an incident in good faith is prohibited.
 
