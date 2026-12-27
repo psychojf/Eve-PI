@@ -17,7 +17,7 @@ The window has a rail down the left with five destinations: **Build** (the setti
 - **One window, two halves** — A compact settings column on the left, the colony it describes on the right. Change a number and watch the planet answer
 - **A window that fits itself** — The height follows what there is to show, so a colony is never behind a scrollbar. Only if the screen runs out does the text size step down, in 5% increments and never below a floor — growing the window is always tried first
 - **Template Generation** — JSON templates for any PI product (P1–P4) across all planet types and Command Center levels (0–5)
-- **Eight Production Chains** — `P0→P1`, `P0→P2`, `P1→P2`, `P1→P3`, `P2→P3`, `P1→P4`, `P2→P4`, `P3→P4`
+- **Nine Production Chains** — `P0→P1` by extraction, `P0→P1` in a factory (bought P0, no extractor), `P0→P2`, `P1→P2`, `P1→P3`, `P2→P3`, `P1→P4`, `P2→P4`, `P3→P4`
 - **Colonies sized to work, not just to fit** — Factory counts follow what the extractors actually produce and how often you are willing to collect, rather than filling the CPU budget with factories that would starve. Each colony is then measured as laid out, every link at its real length, and one that would go over the Command Center's CPU or power gives up a structure before you ever see it
 - **Output per hour** — Build a factory colony to a rate instead of to the Command Center, in whole production sets (Camera Drones: *Most that fits — 12/h*, *9/h — 15 factories*, *6/h*, *3/h*). A rate the colony cannot reach stays selected as *(asked)* and the panel says what was built instead. On a colony you arranged by hand it adds or removes whole sets in place, keeping your storage and your moves, and the storage suggestion never trades a set below it. Offered on `P1→P2`, `P1→P3`, `P2→P3`, `P2→P4` and `P3→P4`
 - **4 pads setup** — One checkbox lays a `P1→P2`, `P2→P3` or `P3→P4` colony out on four launch pads, each routed to every factory: unload into any pad and every factory draws from all four. The line under the box says what it does before you tick it, greys it with the reason when the colony cannot take four pads, and a ticked box that stops fitting stays ticked and says in orange that the usual pads were built instead
@@ -59,9 +59,10 @@ The window has a rail down the left with five destinations: **Build** (the setti
 
 ### Planning a production target
 
-- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once) and how (*Extraction → P1 → P4*, *Extraction → P1 → P2 → P3 → P4*, every route the chains allow), and it lists every kind of planet the target takes in **one section per chain**, highest tier first, down to the extraction planets — each section with its **Total**. Every row says what it makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals across the top for planets, factory planets, extraction planets and characters, at your planets per character. *Where to build* names a real planet near your start system for every colony, each with its own template at its real radius
+- **Planner** — Say what you want to make and how many per hour (any P1 to P4, several at once), and it lists every kind of planet the target takes in **one section per chain**, extraction first and P4 last — each section with its **Total**. Every row says what it makes, on which planet type, its output, the planets needed (exact, two decimals, like a spreadsheet) and the planets to build. Totals across the top for planets, factory planets, extraction planets and characters, at your planets per character. *Where to build* names a real planet near your start system for every colony, each with its own template at its real radius
+- **Build or buy** — Two buttons per tier: *Extract* or *Buy* for P0, *Build* or *Buy* for P1 to P3, and a box per product to buy only that one. A tier you build goes on separate planets or on the same planet as the tier that uses it. What you buy takes its planets out of the plan, with the ones that only fed them, and lands on a **To buy** list: units per hour and per day, and the m³ to haul
 - **Every planet is a real colony** — By default each row is the colony Build generates for it, at your Command Center level and yield on a 5,000 km planet, so no count is an estimate of some other layout. **Copy JSON** puts its template on the clipboard; **Open in Build** puts that very colony on the planet. The plan stays where you left it on the way back
-- **Your own colonies in the plan** — A row's **Template** menu offers *Auto-generated*, the colonies of your library that run that row's chain and make its product, and *Paste JSON…*. A pasted colony is read as it lands: it says what one planet of it makes per hour, or it is refused out loud — unreadable JSON, a colony that makes something else, or one of another chain, with the *How* route that would take it. The plan then counts that colony as it is, and Open in Build opens it untouched
+- **Your own colonies in the plan** — A row's **Template** menu offers *Auto-generated*, the colonies of your library that run that row's chain and make its product, and *Paste JSON…*. A pasted colony is read as it lands: it says what one planet of it makes per hour, or it is refused out loud — unreadable JSON, a colony that makes something else, or one of another chain, with what to change in *Build or buy* to use it. The plan then counts that colony as it is, and Open in Build opens it untouched
 - **Said out loud** — What a planet imports comes from planets of its own on the tier below, a by-product nothing uses is shown on its row (*"Also makes 15 Oxides/h that nothing in this plan uses."*), and a P2 that no planet type can extract on its own is made from P1, with a note saying why
 - **Customs tax** — Per hour and per month, on the game's fixed value per tier, for everything that leaves and enters a planet, at your rate. No prices and no network
 
@@ -81,12 +82,12 @@ The window has a rail down the left with five destinations: **Build** (the setti
 
 | | |
 |---|---|
-| ![The Planner: the planets a production target takes, one section per chain](18.png) | ![The Planner's extraction section, one row per P1](19.png) |
-| **Planner** — 12 P4/h on *Extraction → P1 → P4*: 242 planets, 41 characters and the customs tax, then one section per chain with its total, the `P1 → P4` factory planets first | **Extraction planets** — the `P0 → P1` section: one row per P1, each on a planet type whose ground holds its raw material |
+| ![The Planner: what to make, then build or buy each tier](18.png) | ![The plan's totals and its extraction section, one row per P1](19.png) |
+| **Planner** — 12 P4/h from three products, then *Build or buy*: a line per tier, P0 first, with a box per product | **The plan** — 242 planets, 41 characters and the customs tax, then one section per chain, starting with `P0 → P1`: one row per P1, each on a planet type whose ground holds its raw material |
 | ![Where to build: a start system, a jump range and the planets found](24.png) | ![The planets named under each row of the plan](25.png) |
 | **Where to build** — a start system, a jump range and *High-sec only*: here 28 colonies find a planet at most 1 jump from Dodixie | **A planet for every colony** — its type, radius, security and distance under each row, with *Copy JSON* and *Open in Build* for that very planet |
-| ![A Planner row with a pasted colony, and one using a library colony](23.png) | ![The Planner on Extraction → P2 → P4, with its notes](20.png) |
-| **A row's own template** — *Paste JSON…* opens a box under the Broadcast Node row and reads the colony as it lands; the row under it already counts a colony from the library | **Another route** — *Extraction → P2 → P4*: a P2 no planet can extract on its own is made from P1, and the plan says so |
+| ![A Planner row with a pasted colony, and one using a library colony](23.png) | ![Buying every P2 and one P3, with the To buy list](20.png) |
+| **A row's own template** — *Paste JSON…* opens a box under the Broadcast Node row and reads the colony as it lands; the row under it already counts a colony from the library | **Buying instead of building** — every P2 and the Neocoms bought: 11 factory planets instead of 242, P0 and P1 read *Not needed*, and *To buy* lists what to haul |
 | ![A Planner planet opened on Build](21.png) | ![A P2→P3 Robotics colony on four launch pads](22.png) |
 | **Open in Build** — the very colony the plan counted, on the planet, *Output per hour* under the Command Center | **4 pads setup** — a `P2 → P3` Robotics colony on four launch pads, each routed to every factory |
 | ![Storage suggestion on a Nano-Factory colony](13.png) | ![Hovering a factory: its routes and details](14.png) |
@@ -290,13 +291,19 @@ these products every hour, how many planets do I need, of which types, and what
 goes on each one?
 
 Demand walks down a tier at a time, P4 to P1, because a colony only imports lower
-tiers. What a planet imports becomes demand for planets of its own, made on the
-step of the route just below. On *Extraction → P1 → P4*, the P3s a P1→P4 planet
-cannot make itself come from P1→P3 planets, and the plan lists them.
+tiers. What a planet imports becomes demand for planets of its own, unless you buy
+it. With P2 and P3 on the same planet as the P4, the P3s a P1→P4 planet cannot make
+itself come from P1→P3 planets, and the plan lists them.
 
-The plan is laid out **one section per chain**, highest tier first — on
-*Extraction → P1 → P2 → P3 → P4* that is `P3 → P4`, `P2 → P3`, `P1 → P2`, then
-`P0 → P1`. Each row is one kind of planet, and each section ends on its total. The chain of a
+*Build or buy* has a line per tier. *Buy* takes the tier's planets out of the plan,
+and the ones that only fed them: buy the P2s and nothing needs P1 or P0 any more.
+Buying the P0 instead puts the P1s on factory planets with no extractor. No planet
+goes straight from P0 to P3 or P4, so P1 or P2 always has separate planets; when a
+choice moves another tier for that reason, the panel says so. The yield per head
+sits on the P0 line, because it only counts when something is extracted.
+
+The plan is laid out **one section per chain**, from the ground up — with every tier
+on separate planets that is `P0 → P1`, `P1 → P2`, `P2 → P3`, then `P3 → P4`. Each row is one kind of planet, and each section ends on its total. The chain of a
 section is also the rule for its templates: a row in the `P3 → P4` section
 accepts only colonies that run `P3 → P4`, never a `P1 → P4` that happens to make
 the same product. Pick a library colony or paste one, and the row counts that
@@ -312,11 +319,13 @@ they share one, factories share freely, and a planet never takes more colonies t
 the plan has characters. When the area is too small, the panel says how many jumps
 would be enough. It reads the same offline snapshot as the Scout.
 
-| Route, for 3 Broadcast Node + 3 Integrity Response Drones + 6 Self-Harmonizing Power Core per hour | Planets | Extraction planets | Characters at 6 each |
-|---|---|---|---|
-| Extraction → P1 → P4 | 242 | 218 | 41 |
-| Extraction → P2 → P4 | 190 | 180 | 32 |
-| Extraction → P1 → P2 → P3 → P4 | 252 | 216 | 42 |
+| For 3 Broadcast Node + 3 Integrity Response Drones + 6 Self-Harmonizing Power Core per hour | Planets | Extraction planets | Characters at 6 each | Bought, m³ per day |
+|---|---|---|---|---|
+| P2 and P3 on the same planet as the P4 | 242 | 218 | 41 | — |
+| P1 on the same planet as the P2, P3 as the P4 | 190 | 180 | 32 | — |
+| Every tier on separate planets | 252 | 216 | 42 | — |
+| P2 bought, P3 on separate planets | 12 | 0 | 2 | 29,160 |
+| P3 bought | 3 | 0 | 1 | 15,552 |
 
 At Command Center level 5 and 2000 units per head per hour. Customs tax is
 charged on the game's fixed value per unit — P0 5, P1 400, P2 7,200, P3 60,000 and

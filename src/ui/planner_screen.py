@@ -10,6 +10,9 @@ calcule sur les valeurs fixes du jeu.
 
 Depuis le 2026-12-25, *Where to build* nomme une planète proche d'un système de
 départ pour chaque colonie (`planet_placement.py`, outil web du 2026-12-12).
+Depuis le 2026-12-26, *Build or buy* dit d'où vient chaque niveau (extrait,
+bâti sur ses planètes ou sur celles qui s'en servent, acheté), et ce qui
+s'achète va dans la liste *To buy*. La liste *How* n'existe plus.
 
 Le brouillon vit sur l'application (`app._planner_draft`) et non ici, pour
 qu'un plan survive à l'aller-retour vers Build et à la reconstruction de
@@ -28,22 +31,28 @@ from src.services.planet_placement import (NearbyView, colony_for_planet, jumps_
                                            missing_text, nearby_planets, row_key)
 from src.services.planner_model import (PLANNER_RADIUS_KM, GroupSource, PlanGroupDraft,
                                         PlanTarget, build_plan, makes_per_hour,
-                                        plannable_products, route_choices,
-                                        row_template_problem, target_problem,
-                                        tax_rate_problem, with_groups, with_planet,
-                                        with_target, yield_problem)
+                                        plannable_products, row_template_problem,
+                                        target_problem, tax_rate_problem, tier_changes,
+                                        tier_choices, with_groups, with_planet,
+                                        with_product_bought, with_target, with_tier_source,
+                                        yield_problem)
 from src.services.scout_universe import MAX_JUMPS, MIN_JUMPS, jump_count
 from src.ui.system_suggest import SystemSuggestions
 
 # Le mois du tableur : 365 jours × 24 h ÷ 12.
 HOURS_PER_MONTH = 730
+HOURS_PER_DAY = 24
+# Les cases de produits par rangée dans « Build or buy » : un plan de P4 a neuf P1.
+_BOXES_PER_ROW = 6
 _COMMAND_CENTRE_LEVELS = (0, 1, 2, 3, 4, 5)
 _PLANETS_PER_CHARACTER = (1, 2, 3, 4, 5, 6)
 _CHOOSE_PRODUCT = "Choose a product"
-_CHOOSE_ROUTE = "Choose a product first"
 # Le délai avant de refaire le plan après une frappe : chaque chiffre tapé ne
 # doit pas rebâtir trente colonies.
 _REFRESH_DELAY_MS = 250
+# Le gris de ce qui est désactivé. Hors palette exprès : le `fg_dim` de certains
+# thèmes est doré ou bleu vif, et une case éteinte y paraissait allumée.
+_GREYED = "#7d8590"
 # Le menu Template d'une ligne. Une liste Tk ne sait pas grouper ses lignes :
 # l'origine passe dans le libellé, comme le niveau dans la liste des produits.
 _AUTO_GENERATED = "Auto-generated"
@@ -174,6 +183,11 @@ class PlannerScreen:
         self._status = ""
         # La ligne dont la boîte de collage est ouverte, par `stage.key`.
         self._pasting = None
+        # Ce qu'un choix « Build or buy » a changé ailleurs : le brouillon
+        # d'alors, et la phrase qui le dit.
+        self._source_notice = None
+        # Où se bâtissait un niveau avant d'être acheté : « Build » l'y remet.
+        self._built = {}
         # Les planètes du dernier plan affiché.
         self._nearby = NearbyView("")
         # Les widgets du plan, gardés d'un rendu à l'autre (voir `_keep`).
@@ -273,6 +287,8 @@ class PlannerScreen:
         self._button(card, "Add a product", self._add_target).pack(
             anchor=tk.W, pady=(_px(6), _px(10)), ipadx=_px(8), ipady=_px(3))
         self._build_settings(card)
+        self.source_box = tk.Frame(body, bg=EVE["bg_deep"])
+        self.source_box.pack(fill=tk.X)
         self._build_nearby(self._card(body, "WHERE TO BUILD"))
 
         self.results = tk.Frame(body, bg=EVE["bg_deep"])
@@ -377,6 +393,33 @@ class PlannerScreen:
         combo.config(values=values, width=width)
         return combo
 
+    def _check(self, parent, text, checked, command, key):
+        """Une case à cocher gardée d'un rendu à l'autre ; `command(cochée)` au clic."""
+        def make():
+            """La case neuve, qui appelle toujours la dernière `command`."""
+            var = tk.BooleanVar(parent)
+            box = ttk.Checkbutton(parent, style="Card.TCheckbutton", variable=var)
+            box.var = var
+            box.config(command=lambda: box.action(var.get()))
+            # Une case neuve de ttk naît « à demi cochée ».
+            box.state(["!alternate"])
+            return box
+
+        box = self._keep(parent, key, make)
+        box.action = command
+        box.config(text=text)
+        box.var.set(checked)
+        return box
+
+    def _segment(self, parent, text, chosen, command, key):
+        """Un choix d'une rangée où un seul est allumé, comme le niveau CC de Build."""
+        EVE = _pi().EVE
+        button = self._button(parent, text, command, key=key)
+        button.config(bg=EVE["accent"] if chosen else EVE["bg_input"],
+                      fg=EVE["bg_deep"] if chosen else EVE["fg"])
+        button.chosen = chosen
+        return button
+
     def _entry(self, parent, value, width, command):
         """Une case numérique ; `command(texte)` à chaque frappe."""
         PI = _pi()
@@ -390,9 +433,7 @@ class PlannerScreen:
         return entry
 
     def _build_settings(self, card):
-        """La route, le command center, le rendement, la taxe et les planètes
-        par personnage, sur une rangée.
-        """
+        """Le command center, la taxe et les planètes par personnage, sur une rangée."""
         PI = _pi()
         _px = PI._px
         draft = self.draft
@@ -406,30 +447,19 @@ class PlannerScreen:
             self._label(cell, title, fg_key="fg_dim").pack(anchor=tk.W)
             return cell
 
-        how = field(0, "How")
-        self.how_combo = self._combo(how, [], 34, self._pick_route)
-        self.how_combo.pack(anchor=tk.W, pady=(_px(2), 0))
-
-        cc = field(1, "Command centre")
+        cc = field(0, "Command centre")
         self.cc_combo = self._combo(cc, [f"Level {level}" for level in _COMMAND_CENTRE_LEVELS],
                                     9, self._pick_level)
         self.cc_combo.set(f"Level {draft.command_center_level}")
         self.cc_combo.pack(anchor=tk.W, pady=(_px(2), 0))
 
-        yield_cell = field(2, "Yield per head per hour")
-        self.yield_entry = self._entry(yield_cell, shown(draft.yield_per_head), 9,
-                                       self._type_yield)
-        self.yield_entry.pack(anchor=tk.W, pady=(_px(2), 0))
-        self.yield_note = self._label(yield_cell, "", fg_key="fg_dim", size=8, wrap=_px(260))
-        self.yield_note.pack(anchor=tk.W, pady=(_px(2), 0))
-
-        tax_cell = field(3, "Customs tax (%)")
+        tax_cell = field(1, "Customs tax (%)")
         self.tax_entry = self._entry(tax_cell, shown(draft.tax_rate_percent), 7,
                                      self._type_tax)
         self.tax_entry.pack(anchor=tk.W, pady=(_px(2), 0))
         self.tax_note = self._label(tax_cell, "", fg_key="orange", size=8, wrap=_px(220))
 
-        per = field(4, "Planets per character")
+        per = field(2, "Planets per character")
         self.per_combo = self._combo(per, [str(count) for count in _PLANETS_PER_CHARACTER],
                                      4, self._pick_per_character)
         self.per_combo.set(str(draft.planets_per_character))
@@ -513,12 +543,41 @@ class PlannerScreen:
         targets = tuple(t for position, t in enumerate(draft.targets) if position != index)
         self._set_draft(replace(draft, targets=targets), rebuild_targets=True, delay=False)
 
-    def _pick_route(self, label):
-        """La route choisie dans « How », retenue par ses niveaux."""
-        for route in route_choices(self.draft):
-            if route.label == label:
-                self._set_draft(replace(self.draft, via=route.via), delay=False)
-                return
+    def _pick_source(self, tier, source):
+        """Le niveau entier se bâtit sur ses planètes, sur celles qui s'en servent,
+        ou s'achète.
+        """
+        self._apply_source(with_tier_source(self.draft, self._plan, tier, source), tier)
+
+    def _buy_tier(self, choice):
+        """Achète le niveau, et retient où il se bâtissait."""
+        if choice.source != "buy":
+            self._built[choice.tier] = choice.source
+        self._pick_source(choice.tier, "buy")
+
+    def _build_tier(self, choice):
+        """Bâtit le niveau là où il l'était avant d'être acheté."""
+        if choice.source == "buy":
+            self._pick_source(choice.tier, self._built.get(choice.tier, "own"))
+
+    def _tick_product(self, product_name, buy):
+        """Achète ou fabrique un seul produit."""
+        self._apply_source(with_product_bought(self.draft, self._plan, product_name, buy), None)
+
+    def _apply_source(self, draft, chosen):
+        """Applique un clic, et retient ce qu'il a changé ailleurs.
+
+        Existe pour qu'un autre niveau et le gabarit d'une ligne ne changent
+        jamais en silence : la phrase reste sous les choix tant que le brouillon
+        n'a pas rechangé. Miroir de `apply` dans `SourcePanel`.
+        """
+        lines = tier_changes(self.draft, draft, chosen)
+        reset = [name for name in self.draft.groups if name not in draft.groups]
+        if reset:
+            lines.append("Back to an auto-generated colony, yours gets its P0 the other "
+                         f"way: {', '.join(reset)}.")
+        self._source_notice = (draft, " ".join(lines)) if lines else None
+        self._set_draft(draft, delay=False)
 
     def _pick_level(self, label):
         """Le niveau du command center de chaque colonie du plan."""
@@ -529,9 +588,8 @@ class PlannerScreen:
         self._set_draft(replace(self.draft, command_center_level=level), delay=False)
 
     def _type_yield(self, text):
-        """Le rendement par tête, lu à chaque frappe."""
+        """Le rendement par tête, lu à chaque frappe ; l'alerte vient avec le plan."""
         self.app._planner_draft = replace(self.draft, yield_per_head=number_from(text))
-        self._sync_setting_notes()
         self._schedule_refresh()
 
     def _type_tax(self, text):
@@ -549,15 +607,8 @@ class PlannerScreen:
         self._set_draft(replace(self.draft, planets_per_character=count), delay=False)
 
     def _sync_setting_notes(self):
-        """L'aide ou l'alerte sous le rendement, l'alerte sous la taxe."""
-        PI = _pi()
-        EVE, _px = PI.EVE, PI._px
-        problem = yield_problem(self.draft.yield_per_head)
-        if problem is None:
-            self.yield_note.config(text="An assumption, not a measurement — check it "
-                                        "against your own planets.", fg=EVE["fg_dim"])
-        else:
-            self.yield_note.config(text=problem, fg=EVE["orange"])
+        """L'alerte sous la taxe."""
+        _px = _pi()._px
         tax = tax_rate_problem(self.draft.tax_rate_percent)
         if tax is None:
             self.tax_note.pack_forget()
@@ -691,25 +742,162 @@ class PlannerScreen:
         draft = self.draft
         plan = build_plan(draft)
         self._plan = plan
-        self._sync_routes(draft, plan)
         self._nearby = self._find_nearby(draft, plan)
         self._live = set()
+        self._render_sources(draft, plan)
         self._render_plan(draft, plan)
         for path in self._kept.keys() - self._live:
             # Détruire un cadre emporte ses enfants ; les redétruire ne fait rien.
             self._kept.pop(path).destroy()
 
-    def _sync_routes(self, draft, plan):
-        """La liste « How » : les routes du sommet du moment, celle du plan affichée."""
-        routes = route_choices(draft)
-        if not routes:
-            self.how_combo.configure(values=[_CHOOSE_ROUTE])
-            self.how_combo.set(_CHOOSE_ROUTE)
-            self.how_combo.state(["disabled"])
+    def _yield_field(self, strip, draft, extracts):
+        """Le rendement par tête, à droite des boutons du P0.
+
+        Existe parce que JF le veut là où il choisit d'extraire : il ne sert
+        qu'à ça, alors il se grise quand tout le P0 s'achète, et dit pourquoi.
+        Une valeur refusée reste modifiable même alors : elle bloque tout le
+        plan. Miroir de `YieldField`.
+        """
+        PI = _pi()
+        EVE, _px = PI.EVE, PI._px
+        value = draft.yield_per_head
+        problem = yield_problem(value)
+        box = self._pack(self._frame(strip, "yield"), side=tk.LEFT, padx=(_px(12), 0))
+        live = extracts or problem is not None
+        title = self._pack(self._label(box, "Yield per head per hour", fg_key="fg_dim",
+                                       key="title"), side=tk.LEFT)
+        if not live:
+            title.config(fg=_GREYED)
+        entry = self._keep(box, "entry",
+                           lambda: self._entry(box, shown(value), 9, self._type_yield))
+        # Ce qui se tape reste tel quel ; seule une valeur venue d'ailleurs s'écrit.
+        if shown(number_from(entry.var.get())) != shown(value):
+            entry.var.set(shown(value))
+        entry.config(state=tk.NORMAL if live else tk.DISABLED,
+                     disabledbackground=EVE["bg_deep"], disabledforeground=_GREYED)
+        self._pack(entry, side=tk.LEFT, padx=_px(8), ipady=_px(2))
+        note = ("An assumption, not a measurement — check it against your own planets."
+                if extracts else "Not used: every P0 is bought.")
+        self._pack(self._label(box, problem or note, size=8, wrap=_px(260), key="note",
+                               fg_key="fg_dim" if problem is None else "orange"),
+                   side=tk.LEFT)
+
+    def _render_sources(self, draft, plan):
+        """La carte « Build or buy » : par niveau, d'où il vient, puis une case par
+        produit.
+
+        Existe parce que JF veut choisir ce qu'il achète et ce qu'il bâtit, pas
+        une route qui commence par une extraction qu'il ne fera pas. Deux
+        boutons, et où bâtir en petites cases à côté : c'est sa mise en page.
+        Miroir de `SourcePanel`.
+        """
+        _px = _pi()._px
+        wrap = _px(1100)
+        choices = tier_choices(draft, plan)
+        card = self._card(self.source_box, "BUILD OR BUY", key="sources")
+        self._pack(self._label(
+            card, "Pick what you build and what you buy, or tick single products to buy "
+                  "only those. What you buy goes on the To buy list." if choices else
+                  "Choose a product above, then pick what you build and what you buy.",
+            fg_key="fg_dim", size=8, wrap=wrap, key="lede"), fill=tk.X, pady=(0, _px(6)))
+        if not choices:
             return
-        self.how_combo.state(["!disabled"])
-        self.how_combo.configure(values=[route.label for route in routes])
-        self.how_combo.set(plan.route.label if plan.route is not None else routes[0].label)
+        table = self._pack(self._frame(card, "tiers"), fill=tk.X)
+        span = _BOXES_PER_ROW + 1
+        row = 0
+        for choice in choices:
+            tier = choice.tier
+            self._label(table, tier, fg_key="fg_bright", size=10, bold=True,
+                        key=f"tier {tier}").grid(row=row, column=0, sticky="w",
+                                                 padx=(0, _px(14)), pady=(_px(6), _px(2)))
+            if not choice.used:
+                self._label(table, f"Not needed: nothing you build uses {tier}.",
+                            fg_key="fg_dim", key=f"unused {tier}").grid(
+                                row=row, column=1, columnspan=span, sticky="w",
+                                pady=(_px(6), _px(2)))
+                row += 1
+                continue
+            strip = self._frame(table, f"strip {tier}")
+            strip.grid(row=row, column=1, columnspan=span, sticky="w", pady=(_px(6), _px(2)))
+            bought = choice.source == "buy"
+            for text, lit, command in (
+                    ("Extract" if tier == "P0" else "Build", not bought,
+                     lambda c=choice: self._build_tier(c)),
+                    ("Buy", bought, lambda c=choice: self._buy_tier(c))):
+                self._pack(self._segment(strip, text, lit, command,
+                                         key="buy" if text == "Buy" else "build"),
+                           side=tk.LEFT, padx=(0, _px(4)), ipadx=_px(14), ipady=_px(2))
+            if tier == "P0":
+                self._yield_field(strip, draft, extracts=not bought)
+            if not bought and "shared" in choice.options:
+                # L'une ou l'autre : décocher la case cochée coche l'autre.
+                other = "shared" if choice.source == "own" else "own"
+                for source, text in (("own", "Separate planets"),
+                                     ("shared", f"Same planet as the {choice.shared_with}")):
+                    self._pack(self._check(
+                        strip, text, choice.source == source,
+                        lambda _ticked, t=tier, s=other: self._pick_source(t, s), key=source),
+                        side=tk.LEFT, padx=(_px(12), 0))
+            row += 1
+            if choice.products:
+                self._label(table, "Buy:", fg_key="fg_dim", key=f"buy {tier}").grid(
+                    row=row, column=1, sticky="w", padx=(0, _px(10)))
+            for index, product in enumerate(choice.products):
+                name = product.product_name
+                self._check(table, name, product.bought,
+                            lambda buy, n=name: self._tick_product(n, buy), key=name).grid(
+                                row=row + index // _BOXES_PER_ROW,
+                                column=2 + index % _BOXES_PER_ROW, sticky="w",
+                                padx=(0, _px(14)), pady=_px(2))
+            row += math.ceil(len(choice.products) / _BOXES_PER_ROW)
+            if choice.note is not None:
+                self._label(table, choice.note, fg_key="fg_dim", size=8, wrap=wrap,
+                            key=f"note {tier}").grid(row=row, column=1, columnspan=span,
+                                                     sticky="w")
+                row += 1
+        notice = self._source_notice
+        if notice is not None and notice[0] is draft:
+            self._pack(self._label(card, notice[1], fg_key="orange", wrap=wrap, key="notice"),
+                       fill=tk.X, pady=(_px(6), 0))
+
+    def _buy_list(self, parent, needs):
+        """La liste d'achats : combien de chaque produit coché, et son volume.
+
+        Existe parce qu'un produit acheté quitte les tables de planètes : sans
+        elle, on ne saurait ni quoi acheter ni quoi transporter. Aucun prix : le
+        Planner n'en cherche pas. Miroir de `BuyList`.
+        """
+        if not needs:
+            return
+        _px = _pi()._px
+        card = self._card(parent, "TO BUY", key="to buy")
+        table = self._pack(self._frame(card, "table"), fill=tk.X)
+        table.columnconfigure(0, weight=1)
+        heads = ("Product", "Tier", "Needed", "Units per day", "m³ per day")
+        for column, text in enumerate(heads):
+            self._label(table, text, fg_key="fg_dim", size=8, bold=True, key=f"head{column}",
+                        anchor=tk.W if column < 2 else tk.E).grid(
+                            row=0, column=column, sticky="ew", padx=(0, _px(24)),
+                            pady=(0, _px(4)))
+        for row, need in enumerate(needs, start=1):
+            name = need.product_name
+            self._label(table, name, fg_key="fg_bright", size=10, bold=True,
+                        key=f"name {name}").grid(row=row, column=0, sticky="w")
+            self._label(table, need.tier, key=f"tier {name}").grid(row=row, column=1, sticky="w")
+            for column, text in ((2, f"{rate(need.per_hour)}/h"),
+                                 (3, rate(need.per_hour * HOURS_PER_DAY)),
+                                 (4, rate(need.m3_per_hour * HOURS_PER_DAY))):
+                self._number(table, f"{column} {name}", text, bold=column == 3).grid(
+                    row=row, column=column, sticky="e", padx=(0, _px(24)), pady=_px(1))
+        row = len(needs) + 1
+        line = self._frame(table, "line", bg_key="border")
+        line.config(height=1)
+        line.grid(row=row, column=0, columnspan=len(heads), sticky="ew", pady=(_px(4), _px(4)))
+        self._label(table, "Total to haul", fg_key="fg_bright", bold=True, key="total").grid(
+            row=row + 1, column=0, sticky="w")
+        volume = sum(need.m3_per_hour for need in needs)
+        self._number(table, "total m3", rate(volume * HOURS_PER_DAY), bold=True).grid(
+            row=row + 1, column=4, sticky="e", padx=(0, _px(24)))
 
     def _render_plan(self, draft, plan):
         """Les problèmes, le résumé, les notes, puis une table par sorte de planète."""
@@ -743,8 +931,8 @@ class PlannerScreen:
                            fill=tk.X, pady=(0, _px(8)))
         for index, (value, label) in enumerate((
                 (whole(plan.total_planets), "planets"),
-                (whole(plan.factory_planets), "factory planets"),
                 (whole(plan.extraction_planets), "extraction planets"),
+                (whole(plan.factory_planets), "factory planets"),
                 (whole(plan.characters),
                  f"characters at {draft.planets_per_character} planets each"),
                 ("—" if tax is None else f"{whole(tax.total_per_hour)} ISK",
@@ -775,16 +963,17 @@ class PlannerScreen:
                     f"count to build rounds each kind up."
                     + ("" if self._nearby.placement is None else
                        " Each planet named below has its own colony, at its real size."))
+        self._buy_list(out, [need for need in plan.needs if need.bought])
         self.status_label = note("status", self._status, fg_key="accent_text")
         self.status_label.pack(pady=(_px(2), _px(8)))
 
-        # Une section par chaîne, dans l'ordre du plan (le niveau le plus haut
-        # d'abord) : c'est la chaîne qui dit quels gabarits une ligne accepte.
+        # Une section par chaîne, l'extraction d'abord et le P4 en dernier : c'est
+        # l'ordre où JF pose ses planètes. Le plan, lui, descend du P4.
         sections = {}
         for stage in plan.stages:
             sections.setdefault(stage.chain_name, []).append(stage)
         library = self._library_entries()
-        for chain_name, stages in sections.items():
+        for chain_name, stages in reversed(sections.items()):
             self._chain_section(out, chain_name, stages, draft, library)
 
     def _library_entries(self):

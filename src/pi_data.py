@@ -319,6 +319,7 @@ BUILD_COLLECTION_INTERVALS = (6, 12, 24, 48, 72, 168)
 # « supports_sf » : le générateur peut ajouter une Storage Facility optionnelle.
 CHAINS = {
     "P0 → P1 (Extraction)":   {"source_tier": "P0", "target_tier": "P1", "recipes": RECIPES_P0_P1,  "facility": "Basic Industry Facility",     "extracts": True, "supports_sf": True},
+    "P0 → P1 (Factory)":      {"source_tier": "P0", "target_tier": "P1", "recipes": RECIPES_P0_P1,  "facility": "Basic Industry Facility"},
     "P0 → P2 (Extraction)":   {"source_tier": "P0", "target_tier": "P2", "recipes": RECIPES_P1_P2,  "facility": "Advanced Industry Facility",  "extracts": True},
     "P1 → P2 (Factory)":      {"source_tier": "P1", "target_tier": "P2", "recipes": RECIPES_P1_P2,  "facility": "Advanced Industry Facility"},
     "P1 → P3 (Factory)":      {"source_tier": "P1", "target_tier": "P3", "recipes": RECIPES_P2_P3,  "facility": "Advanced Industry Facility"},

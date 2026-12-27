@@ -110,6 +110,10 @@ Work down the numbered panels:
          Extractor + basic factories. The classic mining
          planet.
 
+       P0 → P1 (Factory)
+         Import P0 you bought, refine it to P1. No extractor.
+         3,000 P0 make 20 P1, so the hauling is heavy.
+
        P0 → P2 (Extraction)
          Self-sufficient planet: extracts its own raw
          resources, refines them to P1, then to P2. If the
@@ -855,19 +859,52 @@ WHAT TO MAKE
 
   Under the lines:
 
-    How                    the route the goods take from
-                           the ground, e.g.
-                           Extraction → P1 → P4. Every
-                           route the chains allow is
-                           offered, the one that extracts
-                           P1 first at the top
     Command centre         the level every colony is built
                            at
-    Yield per head         the same planning assumption as
-      per hour             Build's extractor yield
     Customs tax (%)        your customs offices' rate
     Planets per character  how many planets one character
                            holds, for the character count
+
+BUILD OR BUY
+
+  One line per tier under your product, from P0 up, with two
+  buttons:
+
+    Extract / Build   your planets make it (P0 is dug up, the
+                      other tiers are built)
+    Buy               you bring it. Bought P0 is refined on
+                      factory planets with no extractor
+
+  Beside the P0 buttons, "Yield per head per hour" is the
+  same planning assumption as Build's extractor yield. It
+  only counts when you extract: it greys out when every P0
+  is bought, and comes back as soon as you extract one.
+
+  A tier you build also has two small boxes, one or the
+  other:
+
+    Separate planets        a planet makes only that, and you
+                            haul it to the next one
+    Same planet as the P4   the planet that uses it makes it
+                            too (P2 or P3 when that is the
+                            one), so there is nothing to haul
+
+  Under the choices, a box per product: tick it to buy only
+  that one, and the rest of the tier is still built.
+
+  What you buy takes its planets out of the plan, and the
+  ones that only fed them: buy the P3 and the P2, P1 and P0
+  lines read "Not needed". What you asked for under What to
+  make is always built.
+
+  No planet goes straight from P0 to P3 or P4, so P1 or P2
+  always has separate planets. When a choice moves another
+  tier for that reason, the line under them says so, e.g.
+  "P2 now has separate planets."
+
+  "The P4 planets cannot make enough of: ..." names what does
+  not fit on the planet that uses it. Separate planets make
+  the rest.
 
 WHERE TO BUILD
 
@@ -908,14 +945,17 @@ WHERE TO BUILD
 
 READING THE PLAN
 
-  Six figures across the top: planets, factory planets,
-  extraction planets, characters, and customs tax per hour
+  Six figures across the top: planets, extraction planets,
+  factory planets, characters, and customs tax per hour
   and per month (a month is 730 hours).
 
-  Then the plan itself, ONE SECTION PER CHAIN, highest tier
-  first. On Extraction → P1 → P4 that is P1 → P4 (Factory),
-  P1 → P3 (Factory), P1 → P2 (Factory), then P0 → P1
-  (Extraction). A row per kind of planet:
+  TO BUY appears when you buy something: how many of each per
+  hour and per day, the m³ per day, and the total to haul.
+  P0 is bulky, so look at that total before you buy it.
+
+  Then the plan itself, ONE SECTION PER CHAIN, from the
+  ground up: P0 → P1 (Extraction) first, the P4 chain last.
+  A row per kind of planet:
 
     Makes           what it produces, and anything the plan
                     wants you to know about it
@@ -968,8 +1008,8 @@ A ROW'S TEMPLATE
     "This colony makes no Broadcast Node, so it cannot plan
      this row."
     "This is a P3 → P4 (Factory) colony and this row is
-     P1 → P4 (Factory). To use it, pick a How route that
-     goes straight from P3 to P4."
+     P1 → P4 (Factory). To use it, in Build or buy: give P3
+     separate planets or buy it."
 
   A row on one of your colonies counts it exactly as it is:
   its own output per planet, on its own planet type (shown
@@ -992,9 +1032,9 @@ HOW IT DECIDES
 
   Demand walks down a tier at a time, P4 to P1, because a
   colony only imports lower tiers. What a planet imports
-  becomes demand for planets of its own, made on the step
-  of the route just below. On Extraction → P1 → P4, the P3
-  a P1 → P4 planet cannot make itself comes from P1 → P3
+  becomes demand for planets of its own, unless you buy it.
+  With P2 and P3 on the same planet as the P4, the P3 a P1
+  → P4 planet cannot make itself comes from P1 → P3
   planets, and the plan lists them.
 
   It says out loud what it decided for you:
@@ -1023,16 +1063,16 @@ CUSTOMS TAX
 AN EXAMPLE
 
   3 Broadcast Node, 3 Integrity Response Drones and 6
-  Self-Harmonizing Power Core per hour, on
-  Extraction → P1 → P4 at command centre 5: 24 factory
+  Self-Harmonizing Power Core per hour, with P2 and P3 on
+  the same planet as the P4, at command centre 5: 24 factory
   planets and 218 extraction planets, 242 in all, 41
   characters at 6 planets each, and 364,140 ISK/h of
-  customs tax at 1%. Section by section: 12 P1 → P4
-  planets, 3 P1 → P3, 9 P1 → P2 and 218 P0 → P1. On
-  Extraction → P1 → P2 → P3 → P4 the same products take
-  216 extraction planets, 252 in all.
+  customs tax at 1%. Section by section: 218 P0 → P1
+  planets, 9 P1 → P2, 3 P1 → P3 and 12 P1 → P4. With every
+  tier on separate planets the same products take 216
+  extraction planets, 252 in all.
 
-  A box left empty or at 0 says why under it: units per
+  A box left empty or at 0 says why next to it: units per
   hour must be above 0 (that line is left out), the yield
   must be above 0 (nothing is planned), the tax must be
   between 0 and 100% (the tax reads —).
@@ -1595,14 +1635,14 @@ My library colony is not in a Planner row's Template menu
   — The menu only offers colonies that run the chain of the
     row's section and make the row's product. A P1 → P4
     colony cannot plan a row in the P3 → P4 section, even
-    for the same product: pick a How route with that chain,
+    for the same product: change the tiers in Build or buy,
     or let the row stay Auto-generated.
 
 "Use for this row" stays grey under a pasted colony
   — The line under the box says why: the text is not a
     template, the colony makes something else, or it runs
-    another chain — then it names the How route that would
-    take it.
+    another chain — then it says what to pick in Build or
+    buy to take it.
 
 "4 pads setup" is not in the layout panel
   — It is only offered on P1 → P2, P2 → P3 and P3 → P4, and

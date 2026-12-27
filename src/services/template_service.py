@@ -557,7 +557,8 @@ def analyze_template(template, options=None):
         warnings.append(f"CPU over budget by {cpu - budget['cpu']:,}")
     if pw > budget["power"]:
         warnings.append(f"Power over budget by {pw - budget['power']:,}")
-    if p0_demand > p0_supply + 1e-9:
+    # Une colonie sans extracteur achète son P0 exprès : rien ne lui manque.
+    if counts.get("Extractor Control Unit", 0) and p0_demand > p0_supply + 1e-9:
         short = p0_demand - p0_supply
         warnings.append(f"Extractors {short:,.0f}/h short of what the factories eat")
     if buffer_hours < opts.collection_hours:
@@ -927,8 +928,10 @@ def factory_coverage(analysis):
 
     Renvoie None quand il n'y a rien à dire : pas d'usine, ou le sol suffit.
     """
-    total = analysis.get("structures", {}).get(P0_CONSUMER, 0)
-    if total == 0:
+    structures = analysis.get("structures", {})
+    total = structures.get(P0_CONSUMER, 0)
+    # Sans extracteur, tout le P0 est acheté exprès : il n'y a pas de manque à dire.
+    if total == 0 or not structures.get("Extractor Control Unit", 0):
         return None
 
     shortfalls = tuple(sorted(
@@ -1094,6 +1097,7 @@ def balance_noun(count, unit):
 # `tests/test_arm_length_chains.py` : mesurée sur les 796 cas produit × planète,
 # la géométrie ne bouge que sur ces trois-là.
 _ARM_LENGTH_CHAINS = frozenset((
+    "P0 → P1 (Factory)",
     "P1 → P2 (Factory)",
     "P2 → P3 (Factory)",
     "P3 → P4 (Factory)",
@@ -1174,6 +1178,7 @@ def infeasible_note(product_name, chain_name, planet_type, cc_level,
 # Nano-Factory), donc les chaînes P4 s'arrêtent aussi à P1.
 _BOM_STOP_TIERS = {
     "P0 → P1 (Extraction)": ("P0",),
+    "P0 → P1 (Factory)":    ("P0",),
     "P0 → P2 (Extraction)": ("P0",),
     "P1 → P2 (Factory)":    ("P1",),
     "P1 → P3 (Factory)":    ("P1",),
@@ -1410,6 +1415,12 @@ def _generate_raw_template(product_name, chain_name, planet_type, cc_level, plan
         opts.use_sf = True
     if chain_name == "P0 → P1 (Extraction)":
         return _gen_extraction_template(product_name, planet_type, cc_level, planet_diameter, opts)
+    elif chain_name == "P0 → P1 (Factory)":
+        # Le P0 vient du marché : aucune tête, que des Basic nourries par les pads.
+        recipe = RECIPES_P0_P1.get(product_name)
+        return _gen_single_stage_template(product_name, planet_type, cc_level, planet_diameter,
+                                          recipe, "Basic Industry Facility",
+                                          f"P0→P1 {product_name}", opts) if recipe else None
     elif chain_name == "P0 → P2 (Extraction)":
         return _gen_p0_to_p2_template(product_name, planet_type, cc_level, planet_diameter, opts)
     elif chain_name == "P1 → P2 (Factory)":
@@ -1445,7 +1456,7 @@ def _generate_raw_template(product_name, chain_name, planet_type, cc_level, plan
 # Chaînes dont l'implantation est figée par la géométrie et qui ne peuvent honorer
 # ni compteurs manuels ni pads supplémentaires — l'UI grise ces contrôles pour elles.
 CONFIGURABLE_CHAINS = frozenset({
-    "P0 → P1 (Extraction)", "P0 → P2 (Extraction)",
+    "P0 → P1 (Extraction)", "P0 → P1 (Factory)", "P0 → P2 (Extraction)",
     "P1 → P2 (Factory)", "P2 → P3 (Factory)", "P3 → P4 (Factory)",
 })
 
@@ -2011,8 +2022,9 @@ def _gen_single_stage_template(product_name, planet_type, cc_level, diameter,
     """Générateur d'usine à un étage : importe les intrants aux LPs, les usines
     produisent le produit, la sortie repart au LP.
 
-    Sert les chaînes P1→P2, P2→P3 et P3→P4 : seules changent la recette et
-    l'usine (AIF ou HTIF, cette dernière limitée aux planètes Barren/Temperate).
+    Sert les chaînes P0→P1 (P0 acheté), P1→P2, P2→P3 et P3→P4 : seules changent
+    la recette et l'usine (BIF, AIF ou HTIF, cette dernière limitée aux planètes
+    Barren/Temperate).
     """
     try:
         opts = LayoutOptions.from_config(options)

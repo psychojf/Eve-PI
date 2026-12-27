@@ -2836,7 +2836,7 @@ class PIGeneratorApp:
     # les widgets : chacune est essayée là où elle existe, et ignorée ailleurs.
     _COLOR_OPTIONS = ("background", "foreground", "activebackground",
                       "activeforeground", "disabledforeground",
-                      "highlightbackground", "highlightcolor",
+                      "disabledbackground", "highlightbackground", "highlightcolor",
                       "insertbackground", "selectbackground",
                       "selectforeground", "readonlybackground", "troughcolor")
 

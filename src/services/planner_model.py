@@ -19,6 +19,10 @@ prendre, au lieu de la colonie auto-générée, une colonie du joueur — de sa
 bibliothèque ou collée — à condition qu'elle tourne la même chaîne que la
 ligne (`template_chain`). Le moteur de groupes (fixes / le reste) est porté
 entier ; l'écran ne fait que des lignes à un groupe, comme le web.
+
+Depuis le 2026-12-26, chaque niveau se bâtit ou s'achète (`tier_choices`), et la
+liste « How » n'existe plus : JF voulait choisir ce qu'il achète et ce qu'il
+bâtit, pas une route qui commence par une extraction qu'il ne fera pas.
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from src.pi_data import (CHAINS, COMMODITIES, DEFAULT_COLLECTION_HOURS,
+from src.pi_data import (CHAINS, COMMODITIES, COMMODITY_SIZE, DEFAULT_COLLECTION_HOURS,
                          DEFAULT_YIELD_PER_HEAD, HTIF_PLANET_TYPES, NAME_TO_TIER,
                          PLANET_RESOURCES, PLANET_TYPES)
 from src.services.template_service import (ID_TO_NAME, STRUCT_ID_TO_NAME, TemplateService,
@@ -36,6 +40,9 @@ from src.services.template_service import (ID_TO_NAME, STRUCT_ID_TO_NAME, Templa
 _TIER_ORDER = ("P0", "P1", "P2", "P3", "P4")
 _PLANNED_TIERS = ("P4", "P3", "P2", "P1")
 _EPSILON = 1e-9
+_EXTRACTED_P1 = "P0 → P1 (Extraction)"
+# La planète qui raffine du P0 acheté : aucune tête, que des usines.
+_BOUGHT_P0 = "P0 → P1 (Factory)"
 # Le plus grand entier qu'un nombre JavaScript tient exactement :
 # `Number.isSafeInteger` du web borne un compte de planètes saisi.
 _MAX_SAFE_INTEGER = 2 ** 53 - 1
@@ -151,7 +158,8 @@ class PlannerDraft:
     pour une étape, par `stage_key`. `groups` : les groupes d'une ligne, par
     produit ; une ligne absente prend la colonie auto-générée. `nearby` : lu
     par `planet_placement` seulement, qui nomme des planètes et n'en compte
-    jamais.
+    jamais. `buy_tiers` : les niveaux achetés au complet ; `buy_products` : les
+    produits achetés un par un, gardés même quand le plan ne les demande plus.
     """
     targets: tuple = ()
     via: tuple = ("P1",)
@@ -162,6 +170,8 @@ class PlannerDraft:
     planet_choices: dict = field(default_factory=dict)
     groups: dict = field(default_factory=dict)
     nearby: NearbySettings = NearbySettings()
+    buy_tiers: tuple = ()
+    buy_products: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -214,10 +224,46 @@ class PlanStage:
 
 
 @dataclass(frozen=True)
+class PlanNeed:
+    """Un ingrédient que les planètes du plan consomment, fabriqué ou acheté."""
+    product_name: str
+    tier: str
+    per_hour: float
+    m3_per_hour: float
+    bought: bool
+
+
+@dataclass(frozen=True)
+class TierProduct:
+    """Un produit d'un niveau, et s'il s'achète."""
+    product_name: str
+    bought: bool
+
+
+@dataclass(frozen=True)
+class TierChoice:
+    """La ligne « Build or buy » d'un niveau : sa source, et ses produits un par un.
+
+    `source` : "own" (ses propres planètes ; pour le P0, l'extraction), "shared"
+    (les planètes qui s'en servent) ou "buy". `shared_with` : le niveau de ces
+    planètes. `used` : faux quand plus rien dans le plan ne s'en sert, et qu'il
+    n'y a donc rien à choisir.
+    """
+    tier: str
+    source: str
+    options: tuple
+    shared_with: str
+    products: tuple
+    used: bool
+    note: Optional[str]
+
+
+@dataclass(frozen=True)
 class PlanResult:
     """Le plan entier : ses étapes (niveau le plus haut d'abord, usines avant
     extractions à niveau égal), ses comptes, ce qui passe par un bureau de
     douane, et pourquoi il est incomplet — vide quand chaque planète se bâtit.
+    `needs` : tous les ingrédients du plan, P0 compris et en premier.
     """
     route: Optional[PlanRoute]
     stages: tuple
@@ -228,6 +274,7 @@ class PlanResult:
     exports: dict
     imports: dict
     problems: tuple
+    needs: tuple = ()
 
 
 def _rank(tier):
@@ -278,9 +325,9 @@ def _paths_to(top):
 def plan_routes(top):
     """Les routes offertes pour ce niveau, celle du tableur d'abord.
 
-    Existe pour remplir la liste « How » : celle qui extrait du P1 en premier
-    (le cas du tableur), puis les autres de la plus courte à la plus longue,
-    dans un ordre qui ne bouge jamais.
+    Existe pour dire quelles combinaisons de « Build or buy » le générateur sait
+    bâtir. La première, celle qui extrait du P1 (le cas du tableur), sert aussi
+    de plan de départ.
     """
     routes = []
     for path in _paths_to(top):
@@ -323,23 +370,13 @@ def _top_tier(targets):
     return top
 
 
-def route_choices(draft):
-    """Les routes que la liste « How » offre pour ces produits ; aucune tant
-    qu'aucun produit n'est choisi.
-
-    Existe pour que l'écran et le plan lisent les mêmes routes au même sommet.
-    """
-    top = _top_tier(draft.targets)
-    return () if top is None else plan_routes(top)
-
-
 def route_for_draft(draft):
     """La route que le plan suit pour ces produits.
 
     Existe parce que la route choisie peut ne plus convenir quand les produits
     changent : elle est gardée si elle va encore, raccourcie aux niveaux sous le
     nouveau sommet si cela suffit, et sinon la route par défaut est prise — que
-    la liste affiche, donc rien ne change sans se voir.
+    « Build or buy » affiche, donc rien ne change sans se voir.
     """
     top = _top_tier(draft.targets)
     if top is None:
@@ -352,6 +389,221 @@ def route_for_draft(draft):
             if route.id == wanted:
                 return route
     return routes[0] if routes else None
+
+
+def _stop_for(tier):
+    """Le niveau par lequel la route doit passer pour qu'on achète celui-ci.
+
+    Existe pour le P0 : on ne l'achète pas « sur la route », on l'achète pour les
+    planètes qui en font du P1. Une planète P0 → P2 creuse le sien.
+    """
+    return "P1" if tier == "P0" else tier
+
+
+def _via_below_top(draft, below):
+    """Les niveaux d'arrêt du brouillon, avec ceux-ci sous le produit le plus avancé.
+
+    Existe pour qu'un choix fait pendant qu'un P2 est demandé ne fasse pas
+    oublier ce qui était choisi pour le P3 : l'arrêt attend que le P4 revienne.
+    """
+    top = _top_tier(draft.targets)
+    return tuple(tier for tier in _TIER_ORDER
+                 if tier in below or (top is not None and _rank(tier) >= _rank(top)
+                                      and tier in draft.via))
+
+
+def _made_on_site(plan, tier):
+    """Les produits de ce niveau que des planètes du plan font pour elles-mêmes.
+
+    Existe parce qu'une planète P1 → P4 fait ses P3 sur place : ils n'ont pas de
+    ligne dans le plan, mais le joueur doit les voir pour pouvoir les acheter.
+    Lu dans les usines de la colonie, parce qu'elle peut n'en faire qu'une part
+    et importer le reste. Miroir de `madeOnSite`.
+    """
+    found = set()
+    stop = _stop_for(tier)
+    for stage in plan.stages:
+        if _rank(stage.tier) <= _rank(stop):
+            continue
+        for group in stage.groups:
+            for pin in (group.template or {}).get("P", ()):
+                made = ID_TO_NAME.get(pin.get("S"))
+                if made is None or NAME_TO_TIER.get(made) != stop:
+                    continue
+                found.add(find_recipe(made)["input"][0][0] if tier == "P0" else made)
+    return found
+
+
+def _is_bought(draft, product_name, tier):
+    """Vrai si cet ingrédient s'achète au lieu de se fabriquer.
+
+    Existe pour que le plan et les cases à cocher lisent la même règle : un
+    niveau acheté au complet, ou le produit coché seul.
+    """
+    return tier in draft.buy_tiers or product_name in draft.buy_products
+
+
+def tier_choices(draft, plan):
+    """Les lignes « Build or buy », un niveau à la fois, du P0 vers le P4.
+
+    Existe pour que le joueur choisisse ce qu'il achète et ce qu'il bâtit, et que
+    le plan en découle, au lieu de choisir une route qui commence toujours par
+    une extraction. Un niveau dont le plan ne se sert plus le dit au lieu
+    d'offrir des choix qui ne feraient rien. Miroir de `tierChoices`.
+    """
+    top = _top_tier(draft.targets)
+    if plan.route is None or top is None:
+        return ()
+    via = plan.route.via
+    choices = []
+    for tier in _TIER_ORDER[:_rank(top)]:
+        needs = [need for need in plan.needs if need.tier == tier]
+        on_site = _made_on_site(plan, tier)
+        ticked = {need.product_name for need in needs if need.bought}
+        products = tuple(TierProduct(name, name in ticked) for name in
+                         sorted({need.product_name for need in needs} | on_site))
+        bought = not on_site and (all(product.bought for product in products) if products
+                                  else tier in draft.buy_tiers)
+        own = tier == "P0" or tier in via
+        shared_with = next((entry for entry in _TIER_ORDER if _rank(entry) > _rank(tier)
+                            and (entry == top
+                                 or (entry == "P2" if tier == "P1" else entry in via))), top)
+        # Bâti sur place partout où c'est possible : ce qui ne l'est pas est nommé.
+        apart = [] if own or bought else [need.product_name for need in needs if not need.bought]
+        short = [name for name in apart if name in on_site]
+        never = [name for name in apart if name not in on_site]
+        lines = []
+        if short:
+            lines.append(f"The {shared_with} planets cannot make enough of: "
+                         f"{', '.join(short)}. Separate planets make the rest.")
+        if never:
+            lines.append(f"The {shared_with} planets cannot make: "
+                         f"{', '.join(never)}. Separate planets do.")
+        choices.append(TierChoice(
+            tier=tier,
+            source="buy" if bought else "own" if own else "shared",
+            options=("own", "buy") if tier == "P0" else ("own", "shared", "buy"),
+            shared_with=shared_with,
+            products=products,
+            # Un plan encore vide n'a rien décidé : les choix restent offerts.
+            used=bool(products) or not plan.stages,
+            note=" ".join(lines) or None))
+    return tuple(choices)
+
+
+def tier_changes(before, after, chosen):
+    """Ce qu'un choix a changé dans les autres niveaux, en phrases.
+
+    Existe parce que certaines combinaisons n'ont pas de planète : acheter le P0
+    demande des planètes qui font du P1. Le plan s'ajuste, et le dit.
+    """
+    def via(draft):
+        """Les niveaux d'arrêt du plan de ce brouillon."""
+        route = route_for_draft(draft)
+        return () if route is None else route.via
+
+    def buys_raw(draft):
+        """Vrai si ce brouillon achète du P0."""
+        return "P0" in draft.buy_tiers or any(NAME_TO_TIER.get(name) == "P0"
+                                              for name in draft.buy_products)
+
+    old = via(before)
+    lines = [f"{tier} now has separate planets." for tier in via(after)
+             if tier != chosen and tier not in old]
+    # Un produit fait sur la planète qui s'en sert n'y arrive pas du marché.
+    if chosen is not None and chosen not in via(after) and chosen not in after.buy_tiers:
+        unticked = [name for name in before.buy_products
+                    if NAME_TO_TIER.get(name) == chosen and name not in after.buy_products]
+        if unticked:
+            lines.append(f"Built again, not bought: {', '.join(unticked)}.")
+    if chosen not in ("P0", None) and buys_raw(before) and not buys_raw(after):
+        lines.append("P0 is extracted again.")
+    return lines
+
+
+def _with_fitting_p1_groups(draft):
+    """Le brouillon sans les colonies du joueur qui ne vont plus à leur ligne P1.
+
+    Existe parce qu'acheter un P0 change la planète qui en fait du P1 : une
+    colonie qui creuse ne mange pas de P0 acheté, et l'inverse. La ligne revient
+    à la colonie auto-générée, et l'écran le dit.
+    """
+    def fits(name, rows):
+        """Vrai si chaque groupe de la ligne tourne la chaîne qui fait ce P1."""
+        if NAME_TO_TIER.get(name) != "P1":
+            return True
+        chain_name = _p1_chain(draft, name)
+        for row in rows:
+            source = row.source
+            if source.kind == "template":
+                if template_chain(source.template, draft.yield_per_head) != chain_name:
+                    return False
+            elif (source.planet_type is not None
+                    and source.planet_type not in _planet_types_for(chain_name, name)):
+                return False
+        return True
+
+    return replace(draft, groups={name: rows for name, rows in draft.groups.items()
+                                  if fits(name, rows)})
+
+
+def with_tier_source(draft, plan, tier, source):
+    """Le brouillon où ce niveau vient de cette source ("own", "shared" ou "buy").
+
+    Existe pour que chaque choix tienne à lui seul : quand il lui faut un autre
+    niveau sur ses propres planètes, le brouillon l'y met, et `tier_changes` le
+    dit. Les produits cochés un par un laissent la place au choix, sauf quand le
+    niveau ne fait que changer de planètes et qu'ils peuvent encore s'acheter.
+    """
+    via = draft.via if plan.route is None else plan.route.via
+    top = _top_tier(draft.targets)
+    buy_tiers = tuple(entry for entry in draft.buy_tiers if entry != tier)
+    moves = source == "own" and any(entry.tier == tier and entry.source == "shared"
+                                    for entry in tier_choices(draft, plan))
+    buy_products = tuple(name for name in draft.buy_products
+                         if moves or NAME_TO_TIER.get(name) != tier)
+    if source == "shared":
+        below = tuple(entry for entry in via if entry != tier)
+        if top is None or "+".join(below) not in {route.id for route in plan_routes(top)}:
+            # Aucune chaîne ne saute à la fois P1 et P2 : l'un des deux garde ses planètes.
+            below = (*below, "P2" if tier == "P1" else "P1")
+        return _with_fitting_p1_groups(replace(
+            draft, via=_via_below_top(draft, below),
+            buy_tiers=tuple(entry for entry in buy_tiers if _stop_for(entry) != tier),
+            buy_products=tuple(name for name in buy_products
+                               if _stop_for(NAME_TO_TIER.get(name, "P0")) != tier)))
+    return _with_fitting_p1_groups(replace(
+        draft,
+        via=(draft.via if source == "own" and tier == "P0"
+             else _via_below_top(draft, (*via, _stop_for(tier)))),
+        buy_tiers=(*buy_tiers, tier) if source == "buy" else buy_tiers,
+        buy_products=buy_products))
+
+
+def with_product_bought(draft, plan, product_name, buy):
+    """Le brouillon où ce seul produit s'achète, ou se fabrique de nouveau.
+
+    Existe pour décocher un produit d'un niveau acheté au complet sans perdre
+    les autres : le niveau redevient alors une liste de produits cochés. Un
+    produit que des planètes faisaient pour elles-mêmes ne s'achète que si son
+    niveau en sort : il passe alors sur ses propres planètes.
+    """
+    others = tuple(name for name in draft.buy_products if name != product_name)
+    tier = NAME_TO_TIER.get(product_name)
+    if buy:
+        via = draft.via
+        if tier is not None and product_name in _made_on_site(plan, tier):
+            now = draft.via if plan.route is None else plan.route.via
+            via = _via_below_top(draft, (*now, _stop_for(tier)))
+        return _with_fitting_p1_groups(
+            replace(draft, via=via, buy_products=(*others, product_name)))
+    if tier not in draft.buy_tiers:
+        return _with_fitting_p1_groups(replace(draft, buy_products=others))
+    siblings = tuple(need.product_name for need in plan.needs
+                     if need.tier == tier and need.product_name != product_name)
+    return _with_fitting_p1_groups(
+        replace(draft, buy_tiers=tuple(t for t in draft.buy_tiers if t != tier),
+                buy_products=(*others, *siblings)))
 
 
 def stage_key(chain_name, product_name):
@@ -492,7 +744,18 @@ def builder_config_for_stage(stage, draft):
                               stage.planet_type, draft)
 
 
-def _supplier_for(product_name, tier, path):
+def _p1_chain(draft, product_name):
+    """La chaîne qui fait ce P1 : l'extraction, ou l'usine nourrie de P0 acheté.
+
+    Existe parce que chaque P1 vient d'un seul P0 : l'acheter remplace
+    l'extracteur par des usines, pour ce P1 et lui seul.
+    """
+    resources = _ground_resources(product_name)
+    return (_BOUGHT_P0 if resources and _is_bought(draft, resources[0], "P0")
+            else _EXTRACTED_P1)
+
+
+def _supplier_for(product_name, tier, path, draft):
     """La chaîne qui fabrique ce produit dans cette route, et ce qu'il faut
     dire si la route a dû céder.
 
@@ -502,6 +765,8 @@ def _supplier_for(product_name, tier, path):
     Seule exception : un P2 qu'aucune planète ne peut extraire seule est
     fabriqué à partir de P1, et l'étape le dit.
     """
+    if tier == "P1":
+        return _p1_chain(draft, product_name), None
     source = "P0"
     for step in path:
         if _rank(source) < _rank(step) < _rank(tier):
@@ -596,7 +861,7 @@ def groups_for_product(draft, product_name):
     tier = _planned_tier(product_name)
     route = route_for_draft(draft)
     chain_name = (None if tier is None or route is None
-                  else _supplier_for(product_name, tier, route.via)[0])
+                  else _supplier_for(product_name, tier, route.via, draft)[0])
     candidates = () if chain_name is None else _planet_types_for(chain_name, product_name)
     return (_implicit_group_for(draft, product_name, chain_name, candidates),)
 
@@ -641,10 +906,11 @@ def colony_output(analysis, product_name):
 
     Existe parce que des têtes qui ne nourrissent pas toutes les usines ne
     donnent qu'une part du débit nominal, et que le plan et le choix des
-    planètes doivent comparer le même chiffre. Miroir de `colonyOutput`.
+    planètes doivent comparer le même chiffre. Sans extracteur, tout le P0 est
+    importé et rien ne manque. Miroir de `colonyOutput`.
     """
-    demand = analysis.get("p0_demand_h", 0)
-    fed = min(1, analysis.get("p0_supply_h", 0) / demand) if demand > _EPSILON else 1
+    demand, supply = analysis.get("p0_demand_h", 0), analysis.get("p0_supply_h", 0)
+    fed = min(1, supply / demand) if demand > _EPSILON and supply > _EPSILON else 1
     return analysis["exports"].get(product_name, 0) * fed
 
 
@@ -671,9 +937,10 @@ def _group_rates(group, analysis, product_name, fixed_planets, remaining):
     planets = (fixed_planets if fixed_planets is not None
                else max(1, math.ceil(planets_exact - _EPSILON)))
     # Un extracteur affamé montre son propre manque comme un « import » de P0
-    # que personne ne transporte : `colony_output` l'a déjà compté.
+    # que personne ne transporte : `colony_output` l'a déjà compté. Celui d'une
+    # usine, lui, s'achète.
     imports_per_planet = {name: per_hour for name, per_hour in analysis["imports"].items()
-                          if NAME_TO_TIER.get(name) != "P0"}
+                          if group.role == "factory" or NAME_TO_TIER.get(name) != "P0"}
     surplus_per_planet = {name: per_hour for name, per_hour in analysis["exports"].items()
                           if name != product_name and NAME_TO_TIER.get(name) != "P0"}
     surplus = _scaled(surplus_per_planet, planets_exact)
@@ -738,6 +1005,9 @@ def _chain_for_analysis(template, analysis):
             lowest = min(lowest, _rank(tier))
     if not 0 < lowest < len(_TIER_ORDER):
         return None
+    if lowest == 1 and target == "P1":
+        # Deux chaînes vont de P0 à P1 ; sans extracteur, c'est celle du P0 acheté.
+        return _BOUGHT_P0
     return _chain_between(_TIER_ORDER[lowest - 1], target)
 
 
@@ -770,7 +1040,7 @@ def row_template_problem(template, stage, yield_per_head):
     Existe pour la règle de JF : une ligne de la section P3 → P4 n'offre que des
     colonies P3 → P4, jamais une P1 → P4 qui fait pourtant le même produit. La
     bibliothèque est filtrée par cette règle, et un collage hors chaîne est
-    refusé avec la route qui l'accepterait. Miroir de `rowTemplateProblem`.
+    refusé avec les choix qui l'accepteraient. Miroir de `rowTemplateProblem`.
     """
     if makes_per_hour(template, stage.product_name, yield_per_head) <= _EPSILON:
         return f"This colony makes no {stage.product_name}, so it cannot plan this row."
@@ -781,8 +1051,19 @@ def row_template_problem(template, stage, yield_per_head):
     if chain == stage.chain_name:
         return None
     source, target = CHAINS[chain]["source_tier"], CHAINS[chain]["target_tier"]
+    if source == "P0" and target == "P1" and stage.tier == "P1":
+        # Les deux chaînes P0 → P1 se choisissent par la case du P0.
+        return (f"This is a {chain} colony and this row is {stage.chain_name}. To use it, "
+                f"{'untick' if CHAINS[chain].get('extracts') else 'tick'} its P0 in "
+                "Build or buy.")
+    between = _TIER_ORDER[_rank(source) + 1:_rank(target)]
+    steps = []
+    if between:
+        steps.append(f"put {' and '.join(between)} on the same planet as the {target}")
+    if source != "P0":
+        steps.append(f"give {source} separate planets or buy it")
     return (f"This is a {chain} colony and this row is {stage.chain_name}. "
-            f"To use it, pick a How route that goes straight from {source} to {target}.")
+            f"To use it, in Build or buy: {', and '.join(steps)}.")
 
 
 @dataclass(frozen=True)
@@ -856,7 +1137,8 @@ def _plan_group(group, placement, draft, remaining, extra_rest=False):
                 () if planet_type is None else (planet_type,), source.template)
     if count_problem is not None:
         return own
-    if not extracts and any(NAME_TO_TIER.get(name) == "P0" for name in analysis["imports"]):
+    if (not extracts and placement.live_chain != _BOUGHT_P0
+            and any(NAME_TO_TIER.get(name) == "P0" for name in analysis["imports"])):
         return replace(own, problem="This template imports P0 without an extractor. "
                                     "The plan cannot supply P0.")
     return _group_rates(own, analysis, product_name, planets, remaining)
@@ -903,8 +1185,8 @@ def _plan_stage(product_name, tier, path, draft, demand_per_hour):
     sait construire, ou d'un gabarit du joueur lu par la même analyse. Miroir
     de `planStage`.
     """
-    supplier_chain, note = _supplier_for(product_name, tier, path)
-    chain_name = supplier_chain or "P0 → P1 (Extraction)"
+    supplier_chain, note = _supplier_for(product_name, tier, path, draft)
+    chain_name = supplier_chain or _EXTRACTED_P1
     key = stage_key(chain_name, product_name)
     planet_types = _planet_types_for(chain_name, product_name)
     role = "extraction" if CHAINS[chain_name].get("extracts") else "factory"
@@ -943,7 +1225,9 @@ def build_plan(draft):
     Existe pour répondre en une fois à la question posée : combien de planètes,
     de quel type, avec quel gabarit. Les besoins descendent un niveau à la
     fois, du P4 au P1 : une colonie n'importe que des niveaux plus bas, donc
-    quand un niveau est atteint, tout ce qu'on lui demande est déjà connu. Les
+    quand un niveau est atteint, tout ce qu'on lui demande est déjà connu. Un
+    ingrédient acheté s'arrête là : aucune planète ne le fait, ni ce qu'il
+    demanderait. Un produit voulu par le joueur est toujours fabriqué. Les
     débits restent exacts (4,00 planètes comme dans le tableur) ; seules les
     planètes à construire sont arrondies. Miroir de `buildPlan`.
     """
@@ -971,6 +1255,7 @@ def build_plan(draft):
 
     stages = []
     problems = []
+    needed = {}
     for tier in _PLANNED_TIERS:
         names = sorted(name for name in demand if NAME_TO_TIER.get(name) == tier)
         for name in names:
@@ -988,13 +1273,21 @@ def build_plan(draft):
                 # pas se lire 15.999999.
                 problems.append(f"{name}: fixed groups are "
                                 f"{_locale2(stage.shortfall_per_hour)} units/h short.")
+            # Le P0 de chaque P1 est nommé même quand il s'extrait : c'est sa case à cocher.
+            raw = find_recipe(name) if tier == "P1" else None
+            if raw:
+                resource, quantity = raw["input"][0]
+                if resource not in stage.imports_per_hour:
+                    needed[resource] = stage.demand_per_hour * quantity / raw["output"]
             for input_name, per_hour in stage.imports_per_hour.items():
                 input_tier = NAME_TO_TIER.get(input_name)
                 if input_tier is None or _rank(input_tier) >= _rank(tier):
                     problems.append(f"{name} ({stage.chain_name}) imports {input_name}, "
                                     "which the plan cannot order.")
                     continue
-                demand[input_name] = demand.get(input_name, 0) + per_hour
+                needed[input_name] = needed.get(input_name, 0) + per_hour
+                if not _is_bought(draft, input_name, input_tier):
+                    demand[input_name] = demand.get(input_name, 0) + per_hour
 
     stages.sort(key=lambda stage: (-_rank(stage.tier),
                                    0 if stage.role == "factory" else 1,
@@ -1014,12 +1307,20 @@ def build_plan(draft):
             exports[stage.product_name] = supplied
         _add_rates(imports, stage.imports_per_hour)
     total = extraction_planets + factory_planets
+    needs = []
+    for name, per_hour in needed.items():
+        tier = NAME_TO_TIER[name]
+        needs.append(PlanNeed(product_name=name, tier=tier, per_hour=per_hour,
+                              m3_per_hour=per_hour * COMMODITY_SIZE[tier],
+                              bought=_is_bought(draft, name, tier)))
+    needs.sort(key=lambda need: (_rank(need.tier), need.product_name))
 
     return PlanResult(route=route, stages=tuple(stages), total_planets=total,
                       extraction_planets=extraction_planets,
                       factory_planets=factory_planets,
                       characters=math.ceil(total / max(1, draft.planets_per_character)),
-                      exports=exports, imports=imports, problems=tuple(problems))
+                      exports=exports, imports=imports, problems=tuple(problems),
+                      needs=tuple(needs))
 
 
 def with_target(draft, index, target):
